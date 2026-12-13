@@ -2399,6 +2399,26 @@ impl RustCord {
         self.accounts.update(&me);
     }
 
+    /// DMs that exist for the user: with Rencord's NoBlockedUsers on, the
+    /// 1:1 DMs whose recipient is blocked are left out (group DMs stay, as
+    /// on Discord). Presentation filter; the store list stays raw.
+    pub fn dm_list_shown(&self) -> Vec<Id> {
+        let list = self.store.dm_list();
+        if self.rencord.enabled("NoBlockedUsers").is_none() {
+            return list;
+        }
+        list.into_iter()
+            .filter(|id| {
+                !self.store.channels.get(id).is_some_and(|c| {
+                    c.kind == discord::model::channel_kind::DM
+                        && c.recipients.first().is_some_and(|u| {
+                            self.store.relationships.get(&u.id).is_some_and(|r| r.kind == 2)
+                        })
+                })
+            })
+            .collect()
+    }
+
     pub fn select_channel(&mut self, channel: Option<Id>) {
         if channel.is_some() {
             self.discover = None;
@@ -2615,7 +2635,7 @@ impl RustCord {
         // `dm-call`: the first group DM with a call going on, as Discord would
         // announce it: one person live, one being rung (nothing is sent).
         if dev == "dm-call" {
-            let group = self.store.dm_list().into_iter().find(|id| self.store.channels.get(id).is_some_and(|c| c.recipients.len() >= 2));
+            let group = self.dm_list_shown().into_iter().find(|id| self.store.channels.get(id).is_some_and(|c| c.recipients.len() >= 2));
             if let Some(ch) = group {
                 let people: Vec<Id> = self.store.channels[&ch].recipients.iter().map(|u| u.id).collect();
                 self.store.voice.insert(ch, vec![people[0]]);
@@ -2629,7 +2649,7 @@ impl RustCord {
         // `dm:<part of a username>` opens that 1:1 DM (profile panel and all).
         if let Some(name) = dev.strip_prefix("dm:").or(wave.map(|w| w.0)) {
             let name = name.to_lowercase();
-            let pick = self.store.dm_list().into_iter().find(|id| {
+            let pick = self.dm_list_shown().into_iter().find(|id| {
                 self.store.channels.get(id).is_some_and(|c| {
                     c.kind == discord::model::channel_kind::DM && c.recipients.first().is_some_and(|u| u.username.to_lowercase().contains(&name))
                 })
@@ -2936,7 +2956,7 @@ impl RustCord {
             }
             "full-profile" => {
                 // The first friend's full profile (the DM list order).
-                let friend = self.store.dm_list().into_iter().filter_map(|c| self.store.channels.get(&c)).find_map(|c| {
+                let friend = self.dm_list_shown().into_iter().filter_map(|c| self.store.channels.get(&c)).find_map(|c| {
                     c.recipients.first().filter(|u| self.store.relationships.get(&u.id).is_some_and(|r| r.kind == 1)).cloned()
                 });
                 if let Some(u) = friend {
@@ -2950,7 +2970,7 @@ impl RustCord {
             }
             "profile-friend" => {
                 // The first friend's popout (the DM list order).
-                let friend = self.store.dm_list().into_iter().filter_map(|c| self.store.channels.get(&c)).find_map(|c| {
+                let friend = self.dm_list_shown().into_iter().filter_map(|c| self.store.channels.get(&c)).find_map(|c| {
                     c.recipients.first().filter(|u| self.store.relationships.get(&u.id).is_some_and(|r| r.kind == 1)).cloned()
                 });
                 if let Some(u) = friend {
@@ -2992,7 +3012,7 @@ impl RustCord {
             "dm" | "dm-game" | "dm-system" | "inbox" | "gif" => {}
             _ => return,
         }
-        let dms: Vec<Id> = self.store.dm_list();
+        let dms: Vec<Id> = self.dm_list_shown();
         let pick = dms.into_iter().find(|id| {
             let Some(c) = self.store.channels.get(id) else { return false };
             let Some(u) = c.recipients.first().filter(|_| c.kind == discord::model::channel_kind::DM) else { return false };

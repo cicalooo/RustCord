@@ -322,7 +322,7 @@ impl RustCord {
             !category.is_some_and(|p| self.collapsed.contains(&p)) || open(id) || self.store.is_unread(id) || self.store.mentions(id) > 0
         };
         match place {
-            None => self.store.dm_list(),
+            None => self.dm_list_shown(),
             Some(FAVORITES) => self.store.favorite_channels().into_iter().filter(|f| !f.category && text(f.id)).map(|f| f.id).collect(),
             Some(g) => self
                 .store

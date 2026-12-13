@@ -1850,8 +1850,12 @@ impl RustCord {
         // Rencord's NoBlockedMessages: messages from people you've blocked
         // (and, if set, ignored) aren't shown, and don't count as missed.
         let hide = self.rencord.enabled("NoBlockedMessages").map(|e| e.settings.bool("alsoHideIgnored"));
+        // No Blocked Users: blocked users' messages do not exist, on their own.
+        let hide_users = self.rencord.enabled("NoBlockedUsers").is_some();
         let relationships = &self.store.relationships;
-        let hidden = |m: &Message| hide.is_some_and(|ignored_too| relationships.get(&m.author.id).is_some_and(|r| r.kind == 2 || (ignored_too && r.user_ignored)));
+        let hidden = |m: &Message| relationships.get(&m.author.id).is_some_and(|r| {
+            (hide_users || hide.is_some()) && r.kind == 2 || hide.is_some_and(|too| too && r.user_ignored)
+        });
         let first_new = new_since.and_then(|n| cm.list.iter().find(|m| m.id > n.last_read && Some(m.author.id) != me && !hidden(m)).map(|m| m.id));
         let anchor_id = egui::Id::new(("message_anchor", ch.0));
         // A jump (reply, new-messages bar) or putting the chat back where you

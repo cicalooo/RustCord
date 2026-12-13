@@ -44,6 +44,8 @@ impl RustCord {
 
         let list = self.store.member_lists.get(&(gid, list_id));
         let show_member_count = self.rencord.enabled("MemberCount").is_some_and(|e| e.settings.bool("memberList"));
+        // No Blocked Users: blocked members do not exist in the list.
+        let hide_blocked = self.rencord.enabled("NoBlockedUsers").is_some();
         let platform_cfg = self
             .rencord
             .enabled("PlatformIndicators")
@@ -104,6 +106,9 @@ impl RustCord {
                         ui.add_space(4.0);
                     }
                     Some(ListItem::Member { user, nick, roles: member_roles, presence, boosting_since, .. }) => {
+                        if hide_blocked && self.store.relationships.get(&user.id).is_some_and(|r| r.kind == 2) {
+                            continue;
+                        }
                         let styled = self.user_in(user, Some(gid));
                         let user: &discord::model::User = &styled;
                         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(44.0)), Sense::click());

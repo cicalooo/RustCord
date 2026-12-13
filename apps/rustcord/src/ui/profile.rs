@@ -4175,7 +4175,7 @@ impl RustCord {
 
         // (label, sub, avatar url, target)
         let mut items: Vec<(String, String, Option<String>, SwitchTo)> = Vec::new();
-        for id in self.store.dm_list() {
+        for id in self.dm_list_shown() {
             if let Some(c) = self.store.channels.get(&id) {
                 let avatar = match c.kind {
                     channel_kind::GROUP_DM => Some(super::group_dm_icon(ctx, c, 64)),

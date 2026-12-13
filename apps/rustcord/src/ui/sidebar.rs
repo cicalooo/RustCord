@@ -795,7 +795,7 @@ impl RustCord {
                     clicked = Some(None);
                 }
                 // DMs with unread mentions, newest first, each with its count.
-                for id in self.store.dm_list().into_iter().filter(|c| self.store.mentions(*c) > 0) {
+                for id in self.dm_list_shown().into_iter().filter(|c| self.store.mentions(*c) > 0) {
                     let Some(c) = self.store.channels.get(&id) else { continue };
                     let name = self.store.label(c);
                     let r = server_icon(
@@ -1811,6 +1811,8 @@ impl RustCord {
     }
 
     fn guild_channels(&mut self, ui: &mut Ui, gid: Id, t: &Theme) {
+        // No Blocked Users: blocked users do not exist in voice member lists.
+        let hide_blocked = self.rencord.enabled("NoBlockedUsers").is_some();
         let mut rows = self.store.channel_rows(gid);
         // The thread that's open shows under its channel too, joined or not
         // (a forum post you're reading, say).
@@ -2046,6 +2048,9 @@ impl RustCord {
                         // Whoever is live goes first, like Discord.
                         let mut in_voice = self.store.voice.get(id).cloned().unwrap_or_default();
                         in_voice.sort_by_key(|u| !self.store.voice_flags_in(*id, *u).streaming);
+                        if hide_blocked {
+                            in_voice.retain(|u| !self.store.relationships.get(u).is_some_and(|r| r.kind == 2));
+                        }
                         for uid in in_voice {
                             let user = self.store.users.get(&uid).cloned();
                             let nick = self.store.members.get(&(gid, uid)).and_then(|m| m.nick.clone());
@@ -2269,14 +2274,14 @@ impl RustCord {
 
         let mut select = None;
         // Pinned DMs first (Discord: its own group, newest message first like the rest).
-        let pinned: Vec<Id> = self.store.dm_list().into_iter().filter(|id| self.store.pinned_dms.contains(id)).collect();
+        let pinned: Vec<Id> = self.dm_list_shown().into_iter().filter(|id| self.store.pinned_dms.contains(id)).collect();
         let mut menu_at: Option<(Id, egui::Pos2)> = None;
         let mut hovered_dm = None;
         let mut close_dm: Option<(Id, bool)> = None;
         let mut leave_group: Option<Id> = None;
         let mut wave_dm: Option<Id> = None;
         let mut order = pinned.clone();
-        order.extend(self.store.dm_list().into_iter().filter(|id| !pinned.contains(id)));
+        order.extend(self.dm_list_shown().into_iter().filter(|id| !pinned.contains(id)));
         for id in order {
             let is_pinned = pinned.contains(&id);
             let Some(c) = self.store.channels.get(&id) else { continue };
