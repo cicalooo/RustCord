@@ -1303,16 +1303,18 @@ impl RustCord {
                         u.check_now();
                     }
                 }
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux"))]
                 TrayAction::ToggleMute => self.toggle_self_mute(),
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux"))]
                 TrayAction::ToggleDeafen => self.toggle_self_deaf(),
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux"))]
                 TrayAction::VoiceSettings => {
                     self.show_window(ctx);
                     self.settings_tab = SettingsTab::VoiceVideo;
                     self.settings_open = true;
                 }
+                #[cfg(any(windows, target_os = "linux"))]
+                TrayAction::Disconnect => self.leave_voice(),
                 TrayAction::Notification => {
                     self.show_window(ctx);
                     if let Some((guild, channel)) = self.notified.take().filter(|(_, c)| self.store.channels.contains_key(c)) {
@@ -4005,8 +4007,8 @@ impl RustCord {
     /// Notifications → Badges): your mentions and DMs counted, else a dot for
     /// unread messages. Looked at once a second.
     fn update_badge(&mut self) {
-        // (Windows needs the window's handle for it; the Dock doesn't.)
-        let window_known = self.hwnd != 0 || cfg!(target_os = "macos");
+        // (Windows needs the window's handle for it; the Dock and Linux tray don't.)
+        let window_known = self.hwnd != 0 || cfg!(any(target_os = "macos", target_os = "linux"));
         if !window_known || self.badge_at.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
             return;
         }
@@ -4037,11 +4039,11 @@ impl RustCord {
         }
     }
 
-    /// The tray icon and its menu (Windows), as Discord's: how you are in
+    /// The tray icon and its menu (Windows / Linux), as Discord's: how you are in
     /// the call you're in, else whether anything is unread. Handed to the
     /// tray only when that changes; its few icons are made once.
     fn update_tray(&mut self) {
-        if !cfg!(windows) {
+        if !cfg!(any(windows, target_os = "linux")) {
             return;
         }
         let call = self.voice.as_ref().filter(|v| v.connected).map(|_| {

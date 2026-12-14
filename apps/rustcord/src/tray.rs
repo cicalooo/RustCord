@@ -20,13 +20,15 @@ pub enum TrayAction {
     About,
     /// "Check For Updates...": Settings → About, checking right away.
     CheckForUpdates,
-    /// The call's items (Windows, while in a call).
-    #[cfg(windows)]
+    /// The call's items (while in a call).
+    #[cfg(any(windows, target_os = "linux"))]
     ToggleMute,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     ToggleDeafen,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     VoiceSettings,
+    #[cfg(any(windows, target_os = "linux"))]
+    Disconnect,
     /// Confirmed: log out, clear RustCord's settings and cache, restart.
     Reset,
     Restart,
@@ -45,7 +47,7 @@ pub enum TrayAction {
 #[cfg(windows)]
 pub use win::{ask_other_to_show, ask_others_to_quit, cloak, flash_taskbar, from_tray, has_taskbar_button, is_foreground, notify, others_running, remove, round_corners, set_badge, set_quitting, set_tray_state, taskbar_restarted, set_window_icons, start, start_minimized, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
 #[cfg(target_os = "linux")]
-pub use linux::{remove, start};
+pub use linux::{notify, remove, set_tray_state, start};
 
 #[cfg(not(any(windows, target_os = "linux")))]
 pub fn start(_: eframe::egui::Context) -> Option<Receiver<TrayAction>> {
@@ -73,11 +75,11 @@ pub fn take_keyboard_focus(_: isize) {}
 pub fn set_quitting() {}
 #[cfg(not(windows))]
 pub fn set_window_icons(_: isize) {}
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn notify(_: &str, _: &str) {}
 #[cfg(not(windows))]
 pub fn flash_taskbar(_: isize) {}
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn set_tray_state(_: TrayState) {}
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn set_badge(_: isize, _: Badge) {}
@@ -162,16 +164,23 @@ pub fn system_high_contrast() -> bool {
 /// KDE, XFCE and Cinnamon show; GNOME needs the AppIndicator extension).
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::TrayAction;
+    use super::{TrayAction, TrayIcon, TrayState};
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::mpsc::{Receiver, Sender};
     use std::sync::{Mutex, OnceLock};
 
-    /// The running tray service, kept so it can be taken down before exiting.
+    /// The running tray service, kept so it can be updated or taken down before exiting.
     static TRAY: OnceLock<Mutex<Option<ksni::blocking::Handle<Tray>>>> = OnceLock::new();
+    /// Sender + UI context shared with the desktop notification click listener.
+    static NOTIFY_TARGET: OnceLock<(Sender<TrayAction>, eframe::egui::Context)> = OnceLock::new();
+    static NOTIFY_TX: OnceLock<Sender<(String, String)>> = OnceLock::new();
+    static LAST_NOTIF_ID: AtomicU32 = AtomicU32::new(0);
 
     struct Tray {
         tx: Sender<TrayAction>,
         ctx: eframe::egui::Context,
+        state: TrayState,
     }
 
     impl Tray {
@@ -190,28 +199,67 @@ mod linux {
             "RustCord".into()
         }
         fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-            icon()
+            icons_for(self.state.icon())
         }
         /// Left click, like Windows' tray icon: bring RustCord up.
         fn activate(&mut self, _x: i32, _y: i32) {
             self.send(TrayAction::Open);
         }
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
-            use ksni::menu::{MenuItem, StandardItem};
-            // Laid out like Discord's, the name on top and greyed. (Windows
-            // also offers Reset; its native message box asks first. There's
-            // no confirmation dialog here yet, so it's left out.)
-            vec![
+            use ksni::menu::{CheckmarkItem, MenuItem, StandardItem};
+            let mut items: Vec<MenuItem<Self>> = vec![
                 StandardItem { label: "RustCord".into(), enabled: false, ..Default::default() }.into(),
                 MenuItem::Separator,
                 StandardItem { label: crate::i18n::tr("Open RustCord").into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::Open)), ..Default::default() }.into(),
+            ];
+            if let Some(call) = self.state.call {
+                items.push(MenuItem::Separator);
+                items.push(
+                    CheckmarkItem {
+                        label: crate::i18n::tr("Mute").into(),
+                        checked: call.muted || call.server_muted,
+                        enabled: !call.server_muted,
+                        activate: Box::new(|t: &mut Tray| t.send(TrayAction::ToggleMute)),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+                items.push(
+                    CheckmarkItem {
+                        label: crate::i18n::tr("Deafen").into(),
+                        checked: call.deafened || call.server_deafened,
+                        enabled: !call.server_deafened,
+                        activate: Box::new(|t: &mut Tray| t.send(TrayAction::ToggleDeafen)),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+                items.push(
+                    StandardItem {
+                        label: crate::i18n::tr("Disconnect").into(),
+                        activate: Box::new(|t: &mut Tray| t.send(TrayAction::Disconnect)),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+                items.push(
+                    StandardItem {
+                        label: crate::i18n::tr("Voice Settings").into(),
+                        activate: Box::new(|t: &mut Tray| t.send(TrayAction::VoiceSettings)),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+            }
+            items.extend([
                 MenuItem::Separator,
                 StandardItem { label: crate::i18n::tr("Check For Updates...").into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::CheckForUpdates)), ..Default::default() }.into(),
                 StandardItem { label: crate::i18n::tr("About").into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::About)), ..Default::default() }.into(),
                 StandardItem { label: crate::i18n::tr("Restart").into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::Restart)), ..Default::default() }.into(),
                 MenuItem::Separator,
                 StandardItem { label: crate::i18n::tr("Quit RustCord").into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::Quit)), ..Default::default() }.into(),
-            ]
+            ]);
+            items
         }
         /// A panel restart takes the watcher away for a moment: keep the
         /// service waiting, and tell the app so a hidden window comes back.
@@ -224,33 +272,82 @@ mod linux {
         }
     }
 
-    /// RustCord's icon at the sizes panels ask for. A host scales whatever it
-    /// gets, but a few exact sizes stay crisp.
-    fn icon() -> Vec<ksni::Icon> {
-        static ICON: OnceLock<Vec<ksni::Icon>> = OnceLock::new();
-        ICON.get_or_init(|| {
-            let img = match image::load_from_memory(include_bytes!("../assets/icon-256.png")) {
-                Ok(img) => img,
-                Err(e) => {
-                    log::warn!("tray: couldn't decode the icon ({e})");
-                    return Vec::new();
+    fn badge_color(kind: TrayIcon) -> Option<[u8; 4]> {
+        match kind {
+            TrayIcon::Normal => None,
+            TrayIcon::Unread | TrayIcon::Deafened => Some([0xF2, 0x3F, 0x43, 0xFF]),
+            TrayIcon::Connected => Some([0x23, 0xA5, 0x5A, 0xFF]),
+            TrayIcon::Speaking => Some([0x4E, 0xE4, 0x84, 0xFF]),
+            TrayIcon::Muted => Some([0xFA, 0xA6, 0x1A, 0xFF]),
+        }
+    }
+
+    /// Composite a bordered status dot into the bottom-right corner of `rgba`.
+    pub(super) fn composite_badge_dot(rgba: &mut image::RgbaImage, color: [u8; 4]) {
+        let (w, h) = rgba.dimensions();
+        if w < 8 || h < 8 {
+            return;
+        }
+        let r = (w as f32 * 0.20).max(2.5);
+        let border = (r * 0.35).max(1.0);
+        let cx = w as f32 - 1.0 - r * 0.85;
+        let cy = h as f32 - 1.0 - r * 0.85;
+        for y in 0..h {
+            for x in 0..w {
+                let dx = x as f32 - cx;
+                let dy = y as f32 - cy;
+                let d = (dx * dx + dy * dy).sqrt();
+                if d <= r {
+                    rgba.put_pixel(x, y, image::Rgba(color));
+                } else if d <= r + border {
+                    rgba.put_pixel(x, y, image::Rgba([0x1E, 0x1F, 0x22, 0xFF]));
                 }
-            };
-            [16u32, 22, 24, 32, 48]
-                .into_iter()
-                .map(|size| {
-                    let img = img.resize_exact(size, size, image::imageops::FilterType::Lanczos3).into_rgba8();
-                    let (width, height) = img.dimensions();
-                    let mut data = img.into_vec();
-                    // ksni wants ARGB32 in network byte order; image gives RGBA.
-                    for pixel in data.as_chunks_mut::<4>().0 {
-                        pixel.rotate_right(1);
-                    }
-                    ksni::Icon { width: width as i32, height: height as i32, data }
-                })
-                .collect()
-        })
-        .clone()
+            }
+        }
+    }
+
+    fn render_icons(kind: TrayIcon) -> Vec<ksni::Icon> {
+        let img = match image::load_from_memory(include_bytes!("../assets/icon-256.png")) {
+            Ok(img) => img,
+            Err(e) => {
+                log::warn!("tray: couldn't decode the icon ({e})");
+                return Vec::new();
+            }
+        };
+        let dot = badge_color(kind);
+        [16u32, 22, 24, 32, 48]
+            .into_iter()
+            .map(|size| {
+                let mut rgba = img.resize_exact(size, size, image::imageops::FilterType::Lanczos3).into_rgba8();
+                if let Some(color) = dot {
+                    composite_badge_dot(&mut rgba, color);
+                }
+                let (width, height) = rgba.dimensions();
+                let mut data = rgba.into_vec();
+                // ksni wants ARGB32 in network byte order; image gives RGBA.
+                for pixel in data.as_chunks_mut::<4>().0 {
+                    pixel.rotate_right(1);
+                }
+                ksni::Icon { width: width as i32, height: height as i32, data }
+            })
+            .collect()
+    }
+
+    /// Cached StatusNotifier icons for each Discord tray state.
+    fn icons_for(kind: TrayIcon) -> Vec<ksni::Icon> {
+        static CACHE: OnceLock<Mutex<HashMap<u8, Vec<ksni::Icon>>>> = OnceLock::new();
+        let key = kind as u8;
+        let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Ok(guard) = map.lock() {
+            if let Some(v) = guard.get(&key) {
+                return v.clone();
+            }
+        }
+        let rendered = render_icons(kind);
+        if let Ok(mut guard) = map.lock() {
+            guard.insert(key, rendered.clone());
+        }
+        rendered
     }
 
     /// Start the tray icon. Picks arrive on the returned channel. `None` when
@@ -258,7 +355,8 @@ mod linux {
     pub fn start(ctx: eframe::egui::Context) -> Option<Receiver<TrayAction>> {
         use ksni::blocking::TrayMethods;
         let (tx, rx) = std::sync::mpsc::channel();
-        match (Tray { tx, ctx }).spawn() {
+        let _ = NOTIFY_TARGET.set((tx.clone(), ctx.clone()));
+        match (Tray { tx, ctx, state: TrayState::default() }).spawn() {
             Ok(handle) => {
                 *TRAY.get_or_init(|| Mutex::new(None)).lock().ok()? = Some(handle);
                 log::info!("tray: Linux status notifier started");
@@ -268,6 +366,78 @@ mod linux {
                 // GNOME without its AppIndicator extension is the usual case.
                 log::info!("tray: no notification-area icon on this desktop ({e})");
                 None
+            }
+        }
+    }
+
+    pub fn set_tray_state(state: TrayState) {
+        let Some(handle) = TRAY.get().and_then(|t| t.lock().ok()) else { return };
+        if let Some(handle) = handle.as_ref() {
+            let _ = handle.update(|t| t.state = state);
+        }
+    }
+
+    /// Send a desktop notification over org.freedesktop.Notifications (session D-Bus).
+    pub fn notify(title: &str, body: &str) {
+        let tx = NOTIFY_TX.get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::channel::<(String, String)>();
+            let _ = std::thread::Builder::new()
+                .name("rustcord-dbus-notify".into())
+                .spawn(move || notify_worker(rx));
+            tx
+        });
+        let _ = tx.send((title.to_string(), body.to_string()));
+    }
+
+    fn notify_worker(rx: Receiver<(String, String)>) {
+        let conn = match zbus::blocking::Connection::session() {
+            Ok(c) => c,
+            Err(e) => {
+                log::info!("notify: session D-Bus unavailable ({e})");
+                return;
+            }
+        };
+        let listen_conn = conn.clone();
+        let _ = std::thread::Builder::new()
+            .name("rustcord-dbus-notify-events".into())
+            .spawn(move || listen_notification_clicks(listen_conn));
+
+        let Ok(proxy) = zbus::blocking::Proxy::new(
+            &conn,
+            "org.freedesktop.Notifications",
+            "/org/freedesktop/Notifications",
+            "org.freedesktop.Notifications",
+        ) else {
+            return;
+        };
+
+        while let Ok((title, body)) = rx.recv() {
+            let actions = vec!["default", "Open"];
+            let hints: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::new();
+            match proxy.call::<_, _, u32>("Notify", &("RustCord", 0u32, "rustcord", title.as_str(), body.as_str(), actions, hints, -1i32)) {
+                Ok(id) => LAST_NOTIF_ID.store(id, Ordering::Relaxed),
+                Err(e) => log::debug!("notify: org.freedesktop.Notifications failed ({e})"),
+            }
+        }
+    }
+
+    fn listen_notification_clicks(conn: zbus::blocking::Connection) {
+        let Ok(proxy) = zbus::blocking::Proxy::new(
+            &conn,
+            "org.freedesktop.Notifications",
+            "/org/freedesktop/Notifications",
+            "org.freedesktop.Notifications",
+        ) else {
+            return;
+        };
+        let Ok(mut stream) = proxy.receive_signal("ActionInvoked") else { return };
+        for msg in &mut stream {
+            let Ok((id, action)) = msg.body().deserialize::<(u32, String)>() else { continue };
+            if id != 0 && id == LAST_NOTIF_ID.load(Ordering::Relaxed) && action == "default" {
+                if let Some((tx, ctx)) = NOTIFY_TARGET.get() {
+                    let _ = tx.send(TrayAction::Notification);
+                    ctx.request_repaint();
+                }
             }
         }
     }
@@ -304,7 +474,7 @@ pub struct TrayState {
 
 /// You in the call you're in: the tray menu's Mute and Deafen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 pub struct CallState {
     /// Muted, by yourself or by deafening.
     pub muted: bool,
@@ -314,9 +484,9 @@ pub struct CallState {
     pub server_deafened: bool,
 }
 
-/// The tray icon's picture, Discord's six (Windows).
+/// The tray icon's picture, Discord's six (Windows / Linux).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 pub enum TrayIcon {
     Normal,
     Unread,
@@ -330,7 +500,7 @@ impl TrayState {
     /// Discord's choice: in a call deafened, else muted, else speaking, else
     /// just there (a moderator's mute or deafen counts too); out of one,
     /// unread or not.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     pub fn icon(&self) -> TrayIcon {
         match self.call {
             Some(c) if c.deafened || c.server_deafened => TrayIcon::Deafened,
@@ -1311,5 +1481,18 @@ mod tests {
         // Out of a call only unread shows.
         assert_eq!(icon(None, false, true), TrayIcon::Unread);
         assert_eq!(icon(None, false, false), TrayIcon::Normal);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_badge_dot_composites_bottom_right_pixels() {
+        for size in [16u32, 22, 24, 32, 48] {
+            let mut img = image::RgbaImage::new(size, size);
+            let red = [0xF2, 0x3F, 0x43, 0xFF];
+            super::linux::composite_badge_dot(&mut img, red);
+            let px = img.get_pixel(size - 3, size - 3).0;
+            assert_eq!(px, red, "expected dot pixel at size {size}");
+            assert_eq!(img.get_pixel(0, 0).0, [0, 0, 0, 0]);
+        }
     }
 }
