@@ -204,6 +204,11 @@ impl RustCord {
                 Err(e) => self.camera.test_error = Some(e),
             }
         }
+        if let Some(err) = self.camera.test.as_ref().and_then(|c| c.error()) {
+            self.camera.test_error = Some(err.to_string());
+            self.camera.test = None;
+            return None;
+        }
         let camera = self.camera.test.as_ref()?;
         if let Some(f) = camera.preview().filter(|f| f.seq != self.camera.test_seq) {
             self.camera.test_seq = f.seq;
@@ -212,8 +217,13 @@ impl RustCord {
         self.camera.test_texture.clone()
     }
 
-    /// Each frame: a test nobody is looking at lets go of the camera.
+    /// Each frame: a test nobody is looking at lets go of the camera, and
+    /// a live camera that stopped unexpectedly turns itself off with an error.
     pub fn camera_tick(&mut self) {
+        if let Some(err) = self.camera.on.as_ref().and_then(|c| c.error()) {
+            self.stop_camera();
+            self.toast(crate::i18n::trf("Your camera stopped: {e}", &[("e", &err)]), true);
+        }
         let looking = self.camera.confirm || (self.settings_open && self.settings_tab == crate::app::SettingsTab::VoiceVideo);
         if self.camera.testing() && !looking {
             self.stop_camera_test();

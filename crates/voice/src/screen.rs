@@ -29,6 +29,9 @@ pub(crate) mod camera;
 #[cfg(target_os = "macos")]
 #[path = "screen/camera_macos.rs"]
 pub(crate) mod camera;
+#[cfg(target_os = "linux")]
+#[path = "screen/camera_linux.rs"]
+pub(crate) mod camera;
 #[cfg(target_os = "windows")]
 #[path = "screen/camera_dshow_windows.rs"]
 mod camera_dshow;
@@ -121,7 +124,7 @@ impl SourceId {
 
 /// A camera's id from the system's stable name for it (FNV-1a; never zero, which is "no
 /// source").
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 pub(crate) fn camera_id(link: &str) -> u64 {
     link.bytes()
         .fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
@@ -417,10 +420,9 @@ impl Worker {
         preview: VideoSink,
         preview_wanted: Arc<AtomicBool>,
     ) -> Result<(Self, Video), &'static str> {
-        // macOS: cameras only (experimental), no screens. Linux: screens only.
         let camera = matches!(settings.source, SourceId::Camera(_));
         let supported = cfg!(target_os = "windows")
-            || (cfg!(target_os = "linux") && !camera)
+            || cfg!(target_os = "linux")
             || (cfg!(target_os = "macos") && camera);
         if !settings.valid() || !supported {
             return Err("Screen sharing is unavailable for these settings or this platform");

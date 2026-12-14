@@ -152,6 +152,7 @@ pub(super) fn source_size(id: SourceId) -> Result<(u32, u32), &'static str> {
             .filter(|region| x11_layout().is_some_and(|layout| layout.contains(*region)))
             .map(|region| (u32::from(region.width), u32::from(region.height)))
             .ok_or(MOVED),
+        SourceId::Camera(id) => super::camera::size(id, (1280, 720)),
         _ => Err("Choose what to share again"),
     }
 }
@@ -444,12 +445,22 @@ struct Target {
     bound: Settings,
     /// A native X11 session's monitor; `None` (without a pick) is its whole desktop.
     region: Option<X11Region>,
-    /// The desktop's pick; `None` for a native X11 source, captured without a portal.
+    /// The desktop's pick; `None` for a native X11 source or camera, captured without a portal.
     pick: Option<Pick>,
+    /// Linux webcam id when capturing a camera instead of a screen.
+    camera: Option<u64>,
 }
 
 impl Target {
     fn new(bound: Settings, pick: Option<Pick>) -> Result<Self, &'static str> {
+        if let SourceId::Camera(id) = bound.source {
+            return Ok(Self {
+                bound,
+                region: None,
+                pick: None,
+                camera: Some(id),
+            });
+        }
         let x11 = x11_session();
         let region = match bound.source {
             SourceId::Display(packed) if x11 => X11Region::unpack(packed),
@@ -465,6 +476,7 @@ impl Target {
                 bound,
                 region,
                 pick: None,
+                camera: None,
             });
         }
         match pick {
@@ -474,6 +486,7 @@ impl Target {
                 bound,
                 region: None,
                 pick: Some(pick),
+                camera: None,
             }),
             None => Err("Choose what to share again"),
         }
@@ -682,11 +695,12 @@ async fn capture_target(
         }
         // Each pipeline gets a fresh PipeWire connection within the approved session.
         let mut remote = None;
-        let source = match portal {
-            Some(portal) => {
+        let source = match (portal, target.camera) {
+            (Some(portal), _) => {
                 pipewire_source(portal, remote.insert(portal.open_remote(stop).await?))?
             }
-            None => x11_source(settings.cursor, target.region)?,
+            (None, Some(cam_id)) => super::camera::source(cam_id, (settings.width, settings.height))?,
+            (None, None) => x11_source(settings.cursor, target.region)?,
         };
         let probe = source.clone();
         // Weak: the pipeline must never keep the frame queue open after capture ends.
