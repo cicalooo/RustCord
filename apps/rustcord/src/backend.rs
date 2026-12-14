@@ -2000,14 +2000,17 @@ async fn fetch_text(client: &reqwest::Client, url: &str) -> Result<String, Strin
 /// Fetch a theme and (up to a few levels of) its `@import`s. Imports come
 /// first so the theme's own variables override them.
 async fn fetch_theme(client: &reqwest::Client, url: &str) -> Result<String, String> {
-    let root = fetch_text(client, &normalize_theme_url(url)).await?;
+    let normalized = normalize_theme_url(url);
+    let root = fetch_text(client, &normalized).await?;
+    let mut visited = std::collections::HashSet::from([normalized]);
     let mut queue: VecDeque<(String, u8)> = rencord::theme::extract_imports(&root)
         .into_iter()
         .map(|u| (u, 1))
         .collect();
     let mut imported = Vec::new();
     while let Some((u, depth)) = queue.pop_front() {
-        if imported.len() >= 12 || u.contains("fonts.googleapis.com") {
+        let u = normalize_theme_url(&u);
+        if imported.len() >= 12 || u.contains("fonts.googleapis.com") || !visited.insert(u.clone()) {
             continue;
         }
         if let Ok(css) = fetch_text(client, &u).await {

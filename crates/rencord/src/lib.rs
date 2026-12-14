@@ -286,10 +286,16 @@ pub struct PluginConfig {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ThemeConfig {
-    /// URL or local file path of the active theme.
+    /// Legacy single URL or local file path of the active theme.
     #[serde(default)]
     pub source: Option<String>,
-    /// QuickCSS, translated after the theme so it wins.
+    /// Enabled `.css` theme filenames inside the `themes/` folder (applied in order).
+    #[serde(default)]
+    pub enabled_themes: Vec<String>,
+    /// Enabled `https://` theme URLs (applied in order before local themes).
+    #[serde(default)]
+    pub online_themes: Vec<String>,
+    /// QuickCSS, translated after themes so it wins.
     #[serde(default)]
     pub quick_css: String,
     /// Base appearance: "dark" (default), "ash" or "onyx".

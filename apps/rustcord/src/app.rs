@@ -141,6 +141,14 @@ pub struct ContextMenu {
     pub opened_frame: u64,
 }
 
+#[derive(Clone, Debug)]
+pub struct LocalThemeEntry {
+    pub filename: String,
+    pub path: std::path::PathBuf,
+    pub meta: rencord::theme::ThemeMeta,
+    pub mtime: Option<std::time::SystemTime>,
+}
+
 pub struct Toast {
     pub text: String,
     pub error: bool,
@@ -178,6 +186,11 @@ pub struct RustCord {
     pub theme_status: String,
     pub theme_input: String,
     pub quick_css_input: String,
+    pub theme_cache: HashMap<String, String>,
+    pub theme_fetching: HashSet<String>,
+    pub installed_themes: Vec<LocalThemeEntry>,
+    pub theme_auto_reload: bool,
+    theme_poll_at: Option<Instant>,
 
     pub current_guild: Option<Id>,
     pub current_channel: Option<Id>,
@@ -756,6 +769,11 @@ impl RustCord {
             theme_status: String::new(),
             theme_input: rencord.theme.source.clone().unwrap_or_default(),
             quick_css_input: rencord.theme.quick_css.clone(),
+            theme_cache: HashMap::new(),
+            theme_fetching: HashSet::new(),
+            installed_themes: Vec::new(),
+            theme_auto_reload: true,
+            theme_poll_at: None,
             rencord,
             plugin_search: String::new(),
             plugin_filter: crate::ui::PluginFilter::default(),
@@ -1012,6 +1030,7 @@ impl RustCord {
             profile_invites: Vec::new(),
         };
 
+        app.refresh_installed_themes();
         app.restore_theme();
         log::info!("startup: window up {} ms after start", crate::diagnostics::ms_since_start());
 
@@ -2037,14 +2056,17 @@ impl RustCord {
                     }
                 }
             }
-            Event::Theme { source, result } => match result {
-                Ok(css) => {
-                    self.theme_css = css;
-                    self.theme_status = crate::i18n::trf("Loaded {source}", &[("source", &source)]);
-                    self.apply_theme();
+            Event::Theme { source, result } => {
+                self.theme_fetching.remove(&source);
+                match result {
+                    Ok(css) => {
+                        self.theme_cache.insert(source.clone(), css);
+                        self.reload_active_themes();
+                        self.theme_status = crate::i18n::trf("Loaded {source}", &[("source", &source)]);
+                    }
+                    Err(e) => self.theme_status = crate::i18n::trf("Couldn't load {source}: {e}", &[("source", &source), ("e", &e)]),
                 }
-                Err(e) => self.theme_status = crate::i18n::trf("Couldn't load {source}: {e}", &[("source", &source), ("e", &e)]),
-            },
+            }
             Event::DetectablesSaved(result) => {
                 if let Ok(games) = result {
                     log::info!("games: Discord's list has {games} games for this system");
@@ -3828,20 +3850,214 @@ impl RustCord {
 
     // ---- themes -------------------------------------------------------------
 
-    fn restore_theme(&mut self) {
-        match self.rencord.theme.source.clone() {
-            Some(src) if src.starts_with("https://") => {
-                self.theme_status = crate::i18n::trf("Loading {src}…", &[("src", &src)]);
-                self.backend.send(Command::FetchTheme(src));
-                self.apply_theme();
+    pub fn themes_dir(&self) -> Option<std::path::PathBuf> {
+        self.config_dir.as_ref().map(|d| d.join("themes"))
+    }
+
+    pub fn refresh_installed_themes(&mut self) {
+        self.installed_themes.clear();
+        let Some(dir) = self.themes_dir() else { return };
+        let Ok(entries) = std::fs::read_dir(&dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_css = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("css"));
+            if !is_css || !path.is_file() {
+                continue;
             }
-            Some(src) if src.starts_with("http://") => {
-                self.theme_status = THEME_HTTPS_ONLY.into();
-                self.apply_theme();
-            }
-            Some(src) => self.load_theme_file(&src),
-            None => self.apply_theme(),
+            let Some(filename) = path.file_name().and_then(|n| n.to_str()).map(str::to_string) else { continue };
+            let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+            let meta = std::fs::read_to_string(&path).map(|s| rencord::theme::parse_meta(&s)).unwrap_or_default();
+            self.installed_themes.push(LocalThemeEntry { filename, path, meta, mtime });
         }
+        self.installed_themes.sort_by(|a, b| {
+            let na = a.meta.name.as_deref().unwrap_or(&a.filename).to_ascii_lowercase();
+            let nb = b.meta.name.as_deref().unwrap_or(&b.filename).to_ascii_lowercase();
+            na.cmp(&nb)
+        });
+    }
+
+    pub fn install_theme_files(&mut self, paths: Vec<std::path::PathBuf>) {
+        let Some(dir) = self.themes_dir() else { return };
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            self.theme_status = crate::i18n::trf("Couldn't create themes folder: {e}", &[("e", &e)]);
+            return;
+        }
+        let mut installed = 0usize;
+        for src in paths {
+            let Some(name) = src.file_name().and_then(|n| n.to_str()).map(str::to_string) else { continue };
+            let dest = dir.join(&name);
+            if src != dest {
+                if let Err(e) = std::fs::copy(&src, &dest) {
+                    self.theme_status = crate::i18n::trf("Couldn't install {name}: {e}", &[("name", &name), ("e", &e)]);
+                    return;
+                }
+            }
+            if !self.rencord.theme.enabled_themes.contains(&name) {
+                self.rencord.theme.enabled_themes.push(name);
+            }
+            installed += 1;
+        }
+        if installed > 0 {
+            self.rencord.save();
+            self.refresh_installed_themes();
+            self.reload_active_themes();
+            self.theme_status = crate::i18n::trf("Installed {n} theme(s).", &[("n", &installed)]);
+        }
+    }
+
+    pub fn set_local_theme_enabled(&mut self, filename: &str, on: bool) {
+        if on {
+            if !self.rencord.theme.enabled_themes.iter().any(|f| f == filename) {
+                self.rencord.theme.enabled_themes.push(filename.to_string());
+            }
+        } else {
+            self.rencord.theme.enabled_themes.retain(|f| f != filename);
+        }
+        self.rencord.save();
+        self.reload_active_themes();
+    }
+
+    pub fn delete_local_theme(&mut self, filename: &str) {
+        self.rencord.theme.enabled_themes.retain(|f| f != filename);
+        if self.rencord.theme.source.as_deref() == Some(filename) {
+            self.rencord.theme.source = None;
+        }
+        if let Some(path) = self.themes_dir().map(|d| d.join(filename)) {
+            let _ = std::fs::remove_file(path);
+        }
+        self.rencord.save();
+        self.refresh_installed_themes();
+        self.reload_active_themes();
+    }
+
+    pub fn add_online_theme(&mut self, url: String) {
+        let url = url.trim().to_string();
+        if url.starts_with("http://") {
+            self.theme_status = THEME_HTTPS_ONLY.into();
+            return;
+        }
+        if !url.starts_with("https://") {
+            let p = std::path::PathBuf::from(&url);
+            if p.is_file() {
+                self.install_theme_files(vec![p]);
+            } else {
+                self.load_theme_source(url);
+            }
+            return;
+        }
+        if !self.rencord.theme.online_themes.contains(&url) {
+            self.rencord.theme.online_themes.push(url.clone());
+            self.rencord.save();
+        }
+        self.theme_input.clear();
+        self.reload_active_themes();
+    }
+
+    pub fn remove_online_theme(&mut self, url: &str) {
+        self.rencord.theme.online_themes.retain(|u| u != url);
+        if self.rencord.theme.source.as_deref() == Some(url) {
+            self.rencord.theme.source = None;
+        }
+        self.rencord.save();
+        self.reload_active_themes();
+    }
+
+    fn queue_theme_fetch(&mut self, url: &str) {
+        if !url.starts_with("https://") || url.contains("fonts.googleapis.com") || self.theme_cache.contains_key(url) {
+            return;
+        }
+        if self.theme_fetching.insert(url.to_string()) {
+            self.backend.send(Command::FetchTheme(url.to_string()));
+        }
+    }
+
+    pub fn reload_active_themes(&mut self) {
+        let mut stacked = Vec::new();
+        let mut remote_to_fetch = Vec::new();
+        let mut active_count = 0usize;
+
+        if let Some(src) = self.rencord.theme.source.clone() {
+            if src.starts_with("https://") {
+                if !self.rencord.theme.online_themes.contains(&src) {
+                    active_count += 1;
+                    if let Some(css) = self.theme_cache.get(&src) {
+                        stacked.push(css.clone());
+                    } else {
+                        remote_to_fetch.push(src);
+                    }
+                }
+            } else if src.starts_with("http://") {
+                self.theme_status = THEME_HTTPS_ONLY.into();
+            } else {
+                active_count += 1;
+                let path = std::path::PathBuf::from(&src);
+                if let Some(parent) = path.parent() {
+                    let mut visited = HashSet::new();
+                    let mut remotes = Vec::new();
+                    if let Ok(css) = resolve_local_css(&path, parent, 0, &mut visited, &mut remotes) {
+                        for u in &remotes {
+                            if let Some(rcss) = self.theme_cache.get(u) {
+                                stacked.push(rcss.clone());
+                            } else {
+                                remote_to_fetch.push(u.clone());
+                            }
+                        }
+                        stacked.push(css);
+                    }
+                }
+            }
+        }
+
+        for url in self.rencord.theme.online_themes.clone() {
+            active_count += 1;
+            if let Some(css) = self.theme_cache.get(&url) {
+                stacked.push(css.clone());
+            } else {
+                remote_to_fetch.push(url);
+            }
+        }
+
+        if let Some(dir) = self.themes_dir() {
+            for name in self.rencord.theme.enabled_themes.clone() {
+                let path = dir.join(&name);
+                let mut visited = HashSet::new();
+                let mut remotes = Vec::new();
+                match resolve_local_css(&path, &dir, 0, &mut visited, &mut remotes) {
+                    Ok(css) => {
+                        active_count += 1;
+                        for u in &remotes {
+                            if let Some(rcss) = self.theme_cache.get(u) {
+                                stacked.push(rcss.clone());
+                            } else {
+                                remote_to_fetch.push(u.clone());
+                            }
+                        }
+                        stacked.push(css);
+                    }
+                    Err(e) => log::warn!("theme: couldn't load {name}: {e}"),
+                }
+            }
+        }
+
+        for url in &remote_to_fetch {
+            self.queue_theme_fetch(url);
+        }
+
+        self.theme_css = stacked.join("\n");
+        if active_count == 0 {
+            if self.theme_status.is_empty() {
+                self.theme_status = crate::i18n::tr("Using the default theme.").into();
+            }
+        } else if !self.theme_fetching.is_empty() {
+            self.theme_status = crate::i18n::trf("Fetching {n} remote theme resource(s)…", &[("n", &self.theme_fetching.len())]);
+        } else {
+            self.theme_status = crate::i18n::trf("Active themes: {n}", &[("n", &active_count)]);
+        }
+        self.apply_theme();
+    }
+
+    fn restore_theme(&mut self) {
+        self.reload_active_themes();
     }
 
     pub fn load_theme_source(&mut self, src: String) {
@@ -3853,34 +4069,68 @@ impl RustCord {
             self.theme_status = THEME_HTTPS_ONLY.into();
             return;
         }
+        if src.starts_with("https://") {
+            self.add_online_theme(src);
+            return;
+        }
         self.rencord.theme.source = Some(src.clone());
         self.rencord.save();
-        if src.starts_with("https://") {
-            self.theme_status = crate::i18n::trf("Loading {src}…", &[("src", &src)]);
-            self.backend.send(Command::FetchTheme(src));
-        } else {
-            self.load_theme_file(&src);
-        }
-    }
-
-    fn load_theme_file(&mut self, path: &str) {
-        match std::fs::read_to_string(path) {
-            Ok(css) => {
-                self.theme_css = css;
-                self.theme_status = crate::i18n::trf("Loaded {path}", &[("path", &path)]);
+        match std::fs::read_to_string(&src) {
+            Ok(_) => {
+                self.reload_active_themes();
+                self.theme_status = crate::i18n::trf("Loaded {path}", &[("path", &src)]);
             }
-            Err(e) => self.theme_status = crate::i18n::trf("Couldn't read {path}: {e}", &[("path", &path), ("e", &e)]),
+            Err(e) => {
+                self.theme_status = crate::i18n::trf("Couldn't read {path}: {e}", &[("path", &src), ("e", &e)]);
+                self.apply_theme();
+            }
         }
-        self.apply_theme();
     }
 
     pub fn clear_theme(&mut self) {
         self.rencord.theme.source = None;
+        self.rencord.theme.enabled_themes.clear();
+        self.rencord.theme.online_themes.clear();
         self.rencord.save();
         self.theme_css.clear();
         self.theme_input.clear();
+        self.theme_fetching.clear();
         self.theme_status = crate::i18n::tr("Using the default theme.").into();
         self.apply_theme();
+    }
+
+    fn poll_theme_auto_reload(&mut self) {
+        if !self.theme_auto_reload {
+            return;
+        }
+        if self.theme_poll_at.is_some_and(|t| t.elapsed() < Duration::from_millis(1500)) {
+            return;
+        }
+        self.theme_poll_at = Some(Instant::now());
+        let Some(dir) = self.themes_dir() else { return };
+        let Ok(entries) = std::fs::read_dir(&dir) else { return };
+        let mut disk: Vec<(String, Option<std::time::SystemTime>)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let p = e.path();
+                p.is_file()
+                    .then(|| p.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("css")))
+                    .filter(|b| *b)
+                    .and_then(|_| {
+                        let name = p.file_name()?.to_str()?.to_string();
+                        let mtime = std::fs::metadata(&p).and_then(|m| m.modified()).ok();
+                        Some((name, mtime))
+                    })
+            })
+            .collect();
+        disk.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut known: Vec<(String, Option<std::time::SystemTime>)> =
+            self.installed_themes.iter().map(|t| (t.filename.clone(), t.mtime)).collect();
+        known.sort_by(|a, b| a.0.cmp(&b.0));
+        if disk != known {
+            self.refresh_installed_themes();
+            self.reload_active_themes();
+        }
     }
 
     pub fn save_quick_css(&mut self) {
@@ -5003,6 +5253,7 @@ impl eframe::App for RustCord {
         self.update_badge();
         self.update_tray();
         self.follow_device_theme();
+        self.poll_theme_auto_reload();
         self.auto_ack(ctx);
         if self.screen == Screen::Main {
             self.track_navigation();
@@ -5205,4 +5456,76 @@ pub(crate) fn as_discord_spells(mut emoji: ReactionEmoji) -> ReactionEmoji {
         }
     }
     emoji
+}
+
+fn resolve_local_css(
+    entry: &std::path::Path,
+    root_dir: &std::path::Path,
+    depth: u8,
+    visited: &mut HashSet<std::path::PathBuf>,
+    remote_urls: &mut Vec<String>,
+) -> Result<String, String> {
+    if depth > 3 {
+        return Ok(String::new());
+    }
+    let root_canon = std::fs::canonicalize(root_dir).map_err(|e| e.to_string())?;
+    let entry_canon = std::fs::canonicalize(entry).map_err(|e| e.to_string())?;
+    if !entry_canon.starts_with(&root_canon) {
+        return Err("import outside themes folder blocked".into());
+    }
+    if !visited.insert(entry_canon.clone()) {
+        return Ok(String::new());
+    }
+    let css = std::fs::read_to_string(&entry_canon).map_err(|e| e.to_string())?;
+    let parent = entry_canon.parent().unwrap_or(&root_canon);
+    let mut chunks = Vec::new();
+    for target in rencord::theme::extract_all_imports(&css) {
+        match target {
+            rencord::theme::ImportTarget::Https(u) => {
+                if !remote_urls.contains(&u) {
+                    remote_urls.push(u);
+                }
+            }
+            rencord::theme::ImportTarget::Local(rel) => {
+                let rel_path = rel.split(['?', '#']).next().unwrap_or(&rel);
+                if let Ok(sub) = resolve_local_css(&parent.join(rel_path), &root_canon, depth + 1, visited, remote_urls) {
+                    if !sub.is_empty() {
+                        chunks.push(sub);
+                    }
+                }
+            }
+        }
+    }
+    chunks.push(css);
+    Ok(chunks.join("\n"))
+}
+
+#[cfg(test)]
+mod theme_loader_tests {
+    use super::*;
+
+    #[test]
+    fn resolves_local_imports_stops_cycles_and_collects_https() {
+        let dir = std::env::temp_dir().join(format!("rustcord-theme-resolve-{}", std::process::id()));
+        let sub = dir.join("parts");
+        let _ = std::fs::create_dir_all(&sub);
+        std::fs::write(sub.join("a.css"), "@import \"./b.css\";\n:root { --text-normal: #ffffff; }").unwrap();
+        std::fs::write(sub.join("b.css"), "@import \"./a.css\";\n:root { --brand-experiment: #ff5500; }").unwrap();
+        std::fs::write(
+            dir.join("main.theme.css"),
+            "@import url(\"https://example.com/base.css\");\n@import \"../escape.css\";\n@import \"./parts/a.css\";\n:root { --background-primary: #101010; }",
+        )
+        .unwrap();
+
+        let mut visited = HashSet::new();
+        let mut remotes = Vec::new();
+        let merged = resolve_local_css(&dir.join("main.theme.css"), &dir, 0, &mut visited, &mut remotes).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(remotes, vec!["https://example.com/base.css"]);
+        let t = rencord::theme::translate(&merged);
+        assert_eq!(t.palette.get("text_normal"), Some([255, 255, 255, 255]));
+        assert_eq!(t.palette.get("accent"), Some([255, 85, 0, 255]));
+        assert_eq!(t.palette.get("bg_primary"), Some([16, 16, 16, 255]));
+    }
 }

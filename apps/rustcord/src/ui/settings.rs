@@ -3423,30 +3423,159 @@ impl RustCord {
         heading(ui, t, "Themes");
         ui.label(
             RichText::new(crate::i18n::tr(
-                "Load a Vencord / BetterDiscord theme from a URL or a local .css file. RustCord applies the theme's \
-                 colour variables (--background-primary, --text-normal, --brand-experiment, …) and the font it names, if it's installed on this PC.",
+                "Install local Vencord / BetterDiscord .css themes, add remote URLs, or edit QuickCSS. RustCord resolves relative and HTTPS @imports, applies CSS color variables, and loads installed fonts.",
             ))
             .color(t.text_muted),
         );
         ui.add_space(10.0);
 
-        let (mut load, mut reset) = (false, false);
+        ui.horizontal_wrapped(|ui| {
+            if primary_button(ui, t, "Install .css…").clicked() {
+                if let Some(paths) = rfd::FileDialog::new()
+                    .set_title(crate::i18n::tr("Install CSS Themes"))
+                    .add_filter("CSS Themes", &["css"])
+                    .pick_files()
+                {
+                    self.install_theme_files(paths);
+                }
+            }
+            if secondary_button(ui, t, "Open Themes Folder").clicked() {
+                if let Some(dir) = self.themes_dir() {
+                    let _ = std::fs::create_dir_all(&dir);
+                    open_directory(&dir);
+                }
+            }
+            if secondary_button(ui, t, "Reload").clicked() {
+                self.theme_cache.clear();
+                self.theme_fetching.clear();
+                self.refresh_installed_themes();
+                self.reload_active_themes();
+            }
+            ui.checkbox(&mut self.theme_auto_reload, crate::i18n::tr("Auto-Reload"))
+                .on_hover_text(crate::i18n::tr("Watch the themes folder and reload automatically when files change"));
+            let has_any = !self.rencord.theme.enabled_themes.is_empty()
+                || !self.rencord.theme.online_themes.is_empty()
+                || self.rencord.theme.source.is_some();
+            if has_any && action_button(ui, t, "Disable All", ButtonKind::CriticalSecondary).clicked() {
+                self.clear_theme();
+            }
+        });
+        ui.add_space(8.0);
+
+        let (mut load, mut clear_legacy) = (false, false);
         ui.horizontal(|ui| {
-            let w = (ui.available_width() - 140.0).max(120.0);
-            let r = ui.add(TextEdit::singleline(&mut self.theme_input).hint_text("https://…/theme.css   or   C:\\path\\to\\theme.css").desired_width(w));
+            let w = (ui.available_width() - 150.0).max(120.0);
+            let hint = if cfg!(windows) {
+                r"https://…/theme.css  or  C:\path\to\theme.css"
+            } else {
+                "https://…/theme.css  or  /path/to/theme.css"
+            };
+            let r = ui.add(TextEdit::singleline(&mut self.theme_input).hint_text(hint).desired_width(w));
             load |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            load |= Button::primary("Load").size(Size::Sm).show(ui, t).clicked();
-            reset = Button::secondary("Reset").size(Size::Sm).show(ui, t).clicked();
+            load |= Button::primary("Add").size(Size::Sm).show(ui, t).clicked();
+            if self.rencord.theme.source.is_some() {
+                clear_legacy = Button::secondary("Reset").size(Size::Sm).show(ui, t).clicked();
+            }
         });
         if load {
             let src = self.theme_input.clone();
-            self.load_theme_source(src);
+            self.add_online_theme(src);
         }
-        if reset {
-            self.clear_theme();
+        if clear_legacy {
+            self.rencord.theme.source = None;
+            self.rencord.save();
+            self.reload_active_themes();
         }
         if !self.theme_status.is_empty() {
+            ui.add_space(4.0);
             ui.label(RichText::new(&self.theme_status).size(12.0).color(t.text_muted));
+        }
+
+        let online = self.rencord.theme.online_themes.clone();
+        if !online.is_empty() {
+            ui.add_space(10.0);
+            subheading(ui, t, "Online Themes");
+            let mut remove_url = None;
+            for url in online {
+                Frame::none()
+                    .fill(t.bg_secondary)
+                    .rounding(8.0)
+                    .inner_margin(Margin::symmetric(12.0, 8.0))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let label = self
+                                .theme_cache
+                                .get(&url)
+                                .and_then(|c| rencord::theme::parse_meta(c).name)
+                                .unwrap_or_else(|| url.clone());
+                            ui.label(bold(&label).size(14.0).color(t.header_primary));
+                            if label != url {
+                                ui.label(RichText::new(&url).size(11.5).color(t.text_muted));
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if action_button(ui, t, "Remove", ButtonKind::CriticalSecondary).clicked() {
+                                    remove_url = Some(url.clone());
+                                }
+                            });
+                        });
+                    });
+                ui.add_space(6.0);
+            }
+            if let Some(u) = remove_url {
+                self.remove_online_theme(&u);
+            }
+        }
+
+        ui.add_space(10.0);
+        subheading(ui, t, "Installed Themes");
+        let installed = self.installed_themes.clone();
+        if installed.is_empty() {
+            note(ui, t, "Drop .css or .theme.css files into your themes folder, or use Install .css… above.");
+        } else {
+            let mut toggle_local = None;
+            let mut delete_local = None;
+            for entry in installed {
+                let mut active = self.rencord.theme.enabled_themes.contains(&entry.filename);
+                Frame::none()
+                    .fill(t.bg_secondary)
+                    .rounding(8.0)
+                    .stroke(Stroke::new(1.0_f32, if active { t.accent.gamma_multiply(0.6) } else { t.border_subtle }))
+                    .inner_margin(Margin::symmetric(12.0, 10.0))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let display_name = entry.meta.name.as_deref().unwrap_or(&entry.filename);
+                            ui.label(bold(display_name).size(14.5).color(t.header_primary));
+                            if let Some(ver) = &entry.meta.version {
+                                ui.label(RichText::new(format!("v{ver}")).size(11.5).color(t.text_muted));
+                            }
+                            if let Some(author) = &entry.meta.author {
+                                ui.label(RichText::new(format!("by {author}")).size(12.0).color(t.text_muted));
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if switch(ui, t, &mut active).changed() {
+                                    toggle_local = Some((entry.filename.clone(), active));
+                                }
+                                if secondary_button(ui, t, "Open File").clicked() {
+                                    open_directory(&entry.path);
+                                }
+                                if action_button(ui, t, "Delete", ButtonKind::CriticalSecondary).clicked() {
+                                    delete_local = Some(entry.filename.clone());
+                                }
+                            });
+                        });
+                        if let Some(desc) = &entry.meta.description {
+                            ui.add_space(2.0);
+                            ui.label(RichText::new(desc).size(12.5).color(t.text_muted));
+                        }
+                    });
+                ui.add_space(6.0);
+            }
+            if let Some((name, on)) = toggle_local {
+                self.set_local_theme_enabled(&name, on);
+            }
+            if let Some(name) = delete_local {
+                self.delete_local_theme(&name);
+            }
         }
 
         if let Some(report) = &self.theme_report {
@@ -3481,11 +3610,18 @@ impl RustCord {
 
         divider(ui, t);
         subheading(ui, t, "QuickCSS");
-        ui.label(RichText::new(crate::i18n::tr("Variables and fonts set here override the theme, e.g.  :root { --brand-experiment: #e8590c; --font-primary: Arial; }")).color(t.text_muted));
+        ui.label(RichText::new(crate::i18n::tr("Variables and fonts set here override active themes, e.g.  :root { --brand-experiment: #e8590c; --font-primary: Arial; }")).color(t.text_muted));
         ui.add(TextEdit::multiline(&mut self.quick_css_input).code_editor().desired_rows(8).desired_width(f32::INFINITY));
-        if primary_button(ui, t, "Apply QuickCSS").clicked() {
-            self.save_quick_css();
-        }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if primary_button(ui, t, "Apply QuickCSS").clicked() {
+                self.save_quick_css();
+            }
+            if !self.quick_css_input.is_empty() && secondary_button(ui, t, "Clear QuickCSS").clicked() {
+                self.quick_css_input.clear();
+                self.save_quick_css();
+            }
+        });
     }
 }
 
