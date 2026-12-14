@@ -935,9 +935,17 @@ fn menu_separator(ui: &mut Ui, t: &crate::style::Theme) {
     super::ctx_separator(ui, t);
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UploadTileAction {
+    None,
+    Remove,
+    Compress,
+}
+
 /// A pending upload: preview, name, size and a trash button that overhangs
-/// the top-right corner (Serein's design).
-fn upload_tile(ui: &mut Ui, t: &crate::style::Theme, u: &crate::features::PendingUpload) -> bool {
+/// the top-right corner (Serein's design), plus one-click Compress when oversized.
+fn upload_tile(ui: &mut Ui, t: &crate::style::Theme, u: &crate::features::PendingUpload, limit: u64) -> UploadTileAction {
+    let mut action = UploadTileAction::None;
     let (rect, _) = ui.allocate_exact_size(vec2(176.0, 168.0), Sense::hover());
     ui.painter().rect(rect, 8.0, t.bg_secondary, Stroke::new(1.0_f32, t.bg_tertiary));
     let preview = Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(160.0, 108.0));
@@ -964,19 +972,43 @@ fn upload_tile(ui: &mut Ui, t: &crate::style::Theme, u: &crate::features::Pendin
         bold_font(13.0),
         t.header_primary,
     );
+    let oversized = u.size > limit;
     painter.text(
         pos2(rect.left() + 8.0, preview.bottom() + 26.0),
         Align2::LEFT_TOP,
         human_size(u.size),
         FontId::proportional(12.0),
-        t.text_muted,
+        if oversized { t.danger } else { t.text_muted },
     );
+    let compressible = u.is_image || matches!(&u.data, discord::model::UploadData::Disk(_)) && crate::compress::is_video_name(&u.name);
+    if (oversized && compressible) || u.compressing {
+        let label = if u.compressing { crate::i18n::tr("Compressing…") } else { crate::i18n::tr("Compress") };
+        let btn_w = if u.compressing { 96.0 } else { 72.0 };
+        let btn = Rect::from_min_size(pos2(rect.right() - 8.0 - btn_w, preview.bottom() + 22.0), vec2(btn_w, 22.0));
+        let sense = if u.compressing { Sense::hover() } else { Sense::click() };
+        let br = ui.interact(btn, egui::Id::new(("upload_compress", &u.uri)), sense);
+        let fill = if u.compressing {
+            t.bg_tertiary
+        } else if br.hovered() {
+            t.accent_hover()
+        } else {
+            t.accent
+        };
+        ui.painter().rect_filled(btn, 4.0, fill);
+        ui.painter().text(btn.center(), Align2::CENTER_CENTER, label, bold_font(11.0), Color32::WHITE);
+        if !u.compressing && br.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(crate::i18n::trf("Shrink below {limit}", &[("limit", &human_size(limit))])).clicked() {
+            action = UploadTileAction::Compress;
+        }
+    }
     let trash = Rect::from_min_size(pos2(rect.right() - 26.0, rect.top() - 10.0), vec2(36.0, 36.0));
     let resp = ui.interact(trash, egui::Id::new(("upload_trash", &u.uri)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
     let hovered = resp.hovered();
     ui.painter().rect(trash, 6.0, if hovered { t.danger } else { t.bg_primary }, Stroke::new(1.0_f32, t.bg_tertiary));
     ui.painter().text(trash.center(), Align2::CENTER_CENTER, icon::DELETE, icon_font(16.0), if hovered { Color32::WHITE } else { t.danger });
-    resp.on_hover_text(crate::i18n::tr("Remove attachment")).clicked()
+    if resp.on_hover_text(crate::i18n::tr("Remove attachment")).clicked() {
+        action = UploadTileAction::Remove;
+    }
+    action
 }
 
 impl RustCord {
@@ -4686,7 +4718,11 @@ impl RustCord {
         let placeholder = if channel.guild_id.is_some() { crate::i18n::trf("Message #{name}", &[("name", &name)]) } else { crate::i18n::trf("Message @{name}", &[("name", &name)]) };
 
         let has_uploads = self.uploads.get(&ch).is_some_and(|u| !u.is_empty());
-        let (mut plus, mut emoji_at, mut remove, mut gif_at) = (None, None, None, None);
+        let upload_limit = crate::compress::upload_limit_bytes(
+            self.store.me.as_ref().and_then(|u| u.premium_type),
+            channel.guild_id.and_then(|g| self.store.guilds.get(&g)).and_then(|g| g.guild.premium_tier),
+        );
+        let (mut plus, mut emoji_at, mut remove, mut compress, mut gif_at) = (None, None, None, None, None);
         let (mut gift, mut sticker_at) = (false, None);
         // The GIF / sticker / emoji buttons (clicks there toggle the picker).
         let mut expr_buttons = Rect::NOTHING;
@@ -4714,8 +4750,10 @@ impl RustCord {
                                 ui.spacing_mut().item_spacing.x = 16.0;
                                 ui.add_space(12.0);
                                 for (i, u) in list.iter().enumerate() {
-                                    if upload_tile(ui, &t, u) {
-                                        remove = Some(i);
+                                    match upload_tile(ui, &t, u, upload_limit) {
+                                        UploadTileAction::Remove => remove = Some(i),
+                                        UploadTileAction::Compress => compress = Some(i),
+                                        UploadTileAction::None => {}
                                     }
                                 }
                             });
@@ -5001,6 +5039,9 @@ impl RustCord {
         self.drafts.insert(ch, draft);
         if let Some(i) = remove {
             self.remove_upload(ch, i);
+        }
+        if let Some(i) = compress {
+            self.start_compress_upload(ch, i, upload_limit);
         }
         if let Some(r) = plus {
             self.toggle_plus_menu(ch, r);

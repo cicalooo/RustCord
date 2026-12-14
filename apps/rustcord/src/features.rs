@@ -273,6 +273,8 @@ pub struct PendingUpload {
     pub is_image: bool,
     /// `bytes://` URI so egui can preview it.
     pub uri: String,
+    pub compressing: bool,
+    pub temp_file: Option<PathBuf>,
 }
 
 pub struct ProfilePopout {
@@ -1184,6 +1186,8 @@ impl RustCord {
             data,
             size,
             name,
+            compressing: false,
+            temp_file: None,
         });
     }
 
@@ -1231,7 +1235,79 @@ impl RustCord {
             if index < list.len() {
                 let u = list.remove(index);
                 self.ctx.forget_image(&u.uri);
+                if let Some(temp) = u.temp_file {
+                    self.compress_temps.retain(|p| p != &temp);
+                    let _ = std::fs::remove_file(temp);
+                }
             }
+        }
+    }
+
+    pub fn start_compress_upload(&mut self, channel: Id, index: usize, limit: u64) {
+        let Some(u) = self.uploads.get_mut(&channel).and_then(|list| list.get_mut(index)) else { return };
+        if u.compressing {
+            return;
+        }
+        u.compressing = true;
+        let uri = u.uri.clone();
+        let name = u.name.clone();
+        let data = u.data.clone();
+        let is_image = u.is_image;
+        let tx = self.compress_tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let outcome = crate::compress::compress_upload(name, data, is_image, limit);
+            let _ = tx.send(crate::compress::CompressResult { channel, uri, outcome });
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn poll_compress_results(&mut self) {
+        while let Ok(res) = self.compress_rx.try_recv() {
+            let Some(list) = self.uploads.get_mut(&res.channel) else {
+                if let Ok(done) = res.outcome {
+                    if let Some(temp) = done.temp_file {
+                        let _ = std::fs::remove_file(temp);
+                    }
+                }
+                continue;
+            };
+            let Some(u) = list.iter_mut().find(|u| u.uri == res.uri) else {
+                if let Ok(done) = res.outcome {
+                    if let Some(temp) = done.temp_file {
+                        let _ = std::fs::remove_file(temp);
+                    }
+                }
+                continue;
+            };
+            u.compressing = false;
+            match res.outcome {
+                Ok(done) => {
+                    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    self.ctx.forget_image(&u.uri);
+                    if let Some(old_temp) = u.temp_file.take() {
+                        self.compress_temps.retain(|p| p != &old_temp);
+                        let _ = std::fs::remove_file(old_temp);
+                    }
+                    if let Some(temp) = &done.temp_file {
+                        self.compress_temps.push(temp.clone());
+                    }
+                    u.name = done.name;
+                    u.data = done.data;
+                    u.size = done.size;
+                    u.is_image = done.is_image;
+                    u.temp_file = done.temp_file;
+                    u.uri = format!("bytes://upload/c/{n}/{}", u.name);
+                }
+                Err(err) => self.toast(err, true),
+            }
+        }
+    }
+
+    pub fn cleanup_compress_temps(&mut self) {
+        for p in self.compress_temps.drain(..) {
+            let _ = std::fs::remove_file(p);
         }
     }
 

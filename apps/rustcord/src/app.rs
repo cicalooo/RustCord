@@ -252,6 +252,9 @@ pub struct RustCord {
     pub emoji_picker: Option<crate::features::EmojiPicker>,
     pub forward: Option<crate::features::ForwardState>,
     pub uploads: HashMap<Id, Vec<crate::features::PendingUpload>>,
+    pub compress_tx: std::sync::mpsc::Sender<crate::compress::CompressResult>,
+    pub compress_rx: std::sync::mpsc::Receiver<crate::compress::CompressResult>,
+    pub compress_temps: Vec<std::path::PathBuf>,
     /// "Mark Unread": channel → first unread message (draws the NEW line).
     pub unread_marker: HashMap<Id, Id>,
     /// Messages you missed in the open channel (Discord's blue "N new
@@ -728,6 +731,7 @@ impl RustCord {
         let check_frame = cfg!(windows) && prefs.windows_title_bar.is_none() && !gpu.is_empty() && prefs.frame_checked != gpu;
         let frame_check = (check_frame || crate::diagnostics::dev_var_os("RUSTCORD_DEV_FRAME_SHIFT").is_some()).then(crate::window_frame::Check::soon);
 
+        let (compress_tx, compress_rx) = std::sync::mpsc::channel();
         let invites = crate::invites::Invites::new(prefs.invite_lookup_failures.clone(), crate::ui::invite_card::wall_ms());
         let mut app = Self {
             ctx: cc.egui_ctx.clone(),
@@ -785,6 +789,9 @@ impl RustCord {
             emoji_picker: None,
             forward: None,
             uploads: HashMap::new(),
+            compress_tx,
+            compress_rx,
+            compress_temps: Vec::new(),
             unread_marker: HashMap::new(),
             new_since: None,
             pending_jump: None,
@@ -4818,6 +4825,7 @@ impl eframe::App for RustCord {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.save_nav();
         self.save_window_place();
+        self.cleanup_compress_temps();
         if self.zoom_unsaved.take().is_some() {
             self.save_prefs();
         }
@@ -4874,6 +4882,7 @@ impl eframe::App for RustCord {
             }
         }
         self.tray_actions(ctx);
+        self.poll_compress_results();
         // Toggle Mute / Toggle Deafen keybinds pressed (in any app).
         let (mute, deafen) = crate::hotkey::take_toggles();
         if (mute || deafen) && self.screen == Screen::Main && !self.recording_toggle_key() {
