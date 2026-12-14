@@ -9,12 +9,13 @@
 //! the per-device ones (zoom, notifications, sounds, Streamer Mode,
 //! accessibility…) are saved locally in `prefs.json`.
 
+use super::button::{Button, Size};
 use super::{paint_avatar, toggle_switch};
 use crate::app::{RustCord, SettingsTab};
 use crate::dates::Clock;
-use crate::style::{bold, icon, icon_font, overlay, Theme};
+use crate::style::{bold, bold_font, icon, icon_font, overlay, Theme};
 use eframe::egui::{
-    self, pos2, vec2, Align, Align2, Button, CollapsingHeader, Color32, FontId, Frame, Grid, Key, Layout, Margin, Order, Rect, RichText,
+    self, pos2, vec2, Align, Align2, CollapsingHeader, Color32, FontId, Frame, Grid, Key, Layout, Margin, Order, Rect, RichText,
     ScrollArea, Sense, Slider, Stroke, TextEdit, Ui,
 };
 use discord::model::Id;
@@ -129,12 +130,36 @@ fn swatch(ui: &mut Ui, [r, g, b, a]: [u8; 4]) {
     ui.painter().rect_filled(rect, 4.0, crate::style::rgba(r, g, b, a));
 }
 
-fn strong(size: f32) -> FontId {
-    FontId::new(size, egui::FontFamily::Name(crate::style::BOLD.into()))
-}
-
 /// A 48 px colour-theme circle: the gradient (or `plain`), a blurple ring
 /// when picked, the name as a tooltip.
+/// The RGB colour choice's swatch: the hue wheel it goes round, as a disc.
+fn rgb_swatch(ui: &mut Ui, t: &Theme, selected: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let (c, r) = (rect.center(), 22.0);
+    let mut mesh = egui::Mesh::default();
+    let centre = Color32::from_gray(if t.light { 245 } else { 235 });
+    mesh.colored_vertex(c, centre);
+    let n = 72u32;
+    for i in 0..n {
+        let k = i as f32 / n as f32;
+        let a = k * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+        mesh.colored_vertex(c + vec2(a.cos(), a.sin()) * r, crate::rgb::accent(k));
+    }
+    for i in 0..n {
+        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
+    }
+    ui.painter().add(egui::Shape::mesh(mesh));
+    let ring = if selected { Stroke::new(2.5_f32, t.accent) } else if resp.hovered() { Stroke::new(1.5_f32, t.interactive_hover) } else { Stroke::new(1.0_f32, t.border_subtle) };
+    ui.painter().circle_stroke(c, r + if selected { 2.5 } else { 0.5 }, ring);
+    if selected {
+        ui.painter().circle_filled(c, 10.0, Color32::from_black_alpha(90));
+        ui.painter().text(c, Align2::CENTER_CENTER, icon::CHECK, icon_font(16.0), Color32::WHITE);
+    }
+    // (A name, like the other colour themes' tooltips: "RGB" in every language.)
+    resp.on_hover_text("RGB")
+}
+
 fn color_swatch(ui: &mut Ui, t: &Theme, g: Option<&crate::style::Gradient>, plain: Color32, selected: bool, name: &str) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -207,7 +232,7 @@ fn mfa_codes_drop_grouping_but_passwords_do_not() {
 pub(super) fn subheading(ui: &mut Ui, t: &Theme, text: &str) {
     let text = crate::i18n::tr(text);
     ui.add_space(8.0);
-    ui.label(RichText::new(text).font(strong(16.0)).color(t.header_primary));
+    ui.label(RichText::new(text).font(bold_font(16.0)).color(t.header_primary));
     ui.add_space(8.0);
 }
 
@@ -384,18 +409,17 @@ fn soon(ui: &mut Ui, t: &Theme, title: &str, desc: &str) {
 /// Title and description with a button on the right, centred on the text
 /// beside it as Discord's are. True when clicked.
 fn button_row(ui: &mut Ui, t: &Theme, title: &str, desc: &str, label: &str, kind: ButtonKind) -> bool {
-    let (title, label) = (crate::i18n::tr(title), crate::i18n::tr(label));
-    let size = button_size(ui, label);
+    let title = crate::i18n::tr(title);
+    let button = Button::new(kind, label);
+    let size = vec2(button.measure(ui), Size::Md.height());
     let mut clicked = false;
     if ui.available_width() - size.x - 16.0 < MIN_ROW_TEXT {
         // No room beside the text: the button goes under it.
         row_text(ui, t, title, desc, ui.available_width(), false);
         ui.add_space(8.0);
-        let (_, resp) = ui.allocate_exact_size(size, Sense::click());
-        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-        paint_button(ui, t, &resp, label, kind);
+        let clicked = button.show(ui, t).clicked();
         ui.add_space(16.0);
-        return resp.clicked();
+        return clicked;
     }
     ui.horizontal_top(|ui| {
         let right = ui.max_rect().right();
@@ -404,9 +428,7 @@ fn button_row(ui: &mut Ui, t: &Theme, title: &str, desc: &str, label: &str, kind
         let text = ui.scope(|ui| row_text(ui, t, title, desc, w, false)).response.rect;
         let top = (text.center().y - size.y / 2.0).max(text.top());
         let rect = Rect::from_min_size(pos2(right - size.x, top).round(), size);
-        let resp = ui.allocate_rect(rect, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        paint_button(ui, t, &resp, label, kind);
-        clicked = resp.clicked();
+        clicked = button.put(ui, t, rect).clicked();
     });
     ui.add_space(16.0);
     clicked
@@ -518,102 +540,28 @@ fn choice_row(ui: &mut Ui, t: &Theme, id: &str, title: &str, desc: &str, options
 
 /// A keyboard key, as Discord's shortcut list draws it.
 fn keycap(ui: &mut Ui, t: &Theme, key: &str) {
-    let g = ui.painter().layout_no_wrap(key.to_string(), strong(12.0), t.header_primary);
+    let g = ui.painter().layout_no_wrap(key.to_string(), bold_font(12.0), t.header_primary);
     let (rect, _) = ui.allocate_exact_size(vec2(g.size().x + 16.0, 26.0), Sense::hover());
     ui.painter().rect_filled(rect, 5.0, overlay(0.16));
     ui.painter().rect_filled(Rect::from_min_max(pos2(rect.left(), rect.bottom() - 3.0), rect.max), egui::Rounding { nw: 0.0, ne: 0.0, sw: 5.0, se: 5.0 }, overlay(0.12));
     ui.painter().galley(rect.center() - g.size() / 2.0 - vec2(0.0, 1.0), g, t.header_primary);
 }
 
-/// Discord's button looks (its --control-* tokens).
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum ButtonKind {
-    /// Blurple, white label.
-    Primary,
-    /// The translucent grey fill with a faint edge.
-    Secondary,
-    /// Solid red, white label ("critical-primary": Delete Account).
-    Critical,
-    /// The grey fill with a red label ("critical-secondary": Disable Account).
-    CriticalSecondary,
-}
+/// Discord's button looks: settings pages share [`super::button`]'s.
+pub(super) use super::button::Look as ButtonKind;
 
-/// Fills of Discord's solid red buttons, the same in every theme: at rest,
-/// hovered, pressed. (The brand ones follow the theme's accent.)
-const CRITICAL_FILLS: [Color32; 3] = [Color32::from_rgb(210, 45, 57), Color32::from_rgb(169, 35, 46), Color32::from_rgb(151, 29, 40)];
-
-/// Height of Discord's settings buttons, and their side padding.
-const BUTTON_H: f32 = 36.0;
-const BUTTON_PAD: f32 = 16.0;
-
-/// The size `label` needs as a button.
-fn button_size(ui: &Ui, label: &str) -> egui::Vec2 {
-    let w = ui.painter().layout_no_wrap(label.to_string(), crate::style::medium(14.0), Color32::WHITE).size().x;
-    vec2((w + 2.0 * BUTTON_PAD).max(60.0), BUTTON_H)
-}
-
-/// Paint a button over `resp`'s rect, label centred: 8 px corners, 14 px
-/// medium label, Discord's own colours at rest, hovered and pressed.
-fn paint_button(ui: &Ui, t: &Theme, resp: &egui::Response, label: &str, kind: ButtonKind) {
-    paint_button_sized(ui, t, resp, label, kind, 14.0);
-}
-
-/// [`paint_button`] with a `size` px label.
-fn paint_button_sized(ui: &Ui, t: &Theme, resp: &egui::Response, label: &str, kind: ButtonKind, size: f32) {
-    let state = if resp.is_pointer_button_down_on() {
-        2
-    } else if resp.hovered() {
-        1
-    } else {
-        0
-    };
-    let c = &t.controls;
-    let grey = [overlay(0.12), c.hover, c.active][state];
-    let (fill, edge, text) = match kind {
-        ButtonKind::Primary => (t.accent_fills()[state], Stroke::NONE, Color32::WHITE),
-        ButtonKind::Critical => (CRITICAL_FILLS[state], Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 20)), Color32::WHITE),
-        ButtonKind::Secondary => (grey, Stroke::new(1.0_f32, c.border), t.header_primary),
-        ButtonKind::CriticalSecondary => (grey, Stroke::new(1.0_f32, c.border), c.critical_text),
-    };
-    let p = ui.painter();
-    p.rect(resp.rect, 8.0, fill, edge);
-    let g = p.layout_no_wrap(label.to_string(), crate::style::medium(size), text);
-    // (Whole pixels, a hair up: the font's line box sits low, see `keycap`.)
-    let at = (resp.rect.center() - g.size() / 2.0 - vec2(0.0, 0.5)).round();
-    p.galley(at, g, text);
-}
-
-/// A button as wide as its label, where the layout puts it.
+/// A button as wide as its label, where the layout puts it: the medium one
+/// Discord's settings rows and dialogs use (40 px, a 16 px label, at least
+/// 100 px wide).
 pub(super) fn action_button(ui: &mut Ui, t: &Theme, label: &str, kind: ButtonKind) -> egui::Response {
-    let label = crate::i18n::tr(label);
-    let (_, resp) = ui.allocate_exact_size(button_size(ui, label), Sense::click());
-    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    paint_button(ui, t, &resp, label, kind);
-    resp
+    Button::new(kind, label).show(ui, t)
 }
 
 pub(super) fn secondary_button(ui: &mut Ui, t: &Theme, label: &str) -> egui::Response {
     action_button(ui, t, label, ButtonKind::Secondary)
 }
 
-/// The width of an Account page button: Discord's medium button, a 16 px
-/// label with 16 px either side, never under 100 px.
-fn account_button_width(ui: &Ui, label: &str) -> f32 {
-    let w = ui.painter().layout_no_wrap(label.to_string(), crate::style::medium(16.0), Color32::WHITE).size().x;
-    (w + 32.0).max(100.0)
-}
-
-/// A secondary button on the Account page: Discord's medium one, 40 px tall.
-fn account_button(ui: &mut Ui, t: &Theme, label: &str) -> egui::Response {
-    let label = crate::i18n::tr(label);
-    let (_, resp) = ui.allocate_exact_size(vec2(account_button_width(ui, label), 40.0), Sense::click());
-    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    paint_button_sized(ui, t, &resp, label, ButtonKind::Secondary, 16.0);
-    resp
-}
-
 pub(super) fn primary_button(ui: &mut Ui, t: &Theme, label: &str) -> egui::Response {
-    let label = crate::i18n::tr(label);
     action_button(ui, t, label, ButtonKind::Primary)
 }
 
@@ -796,6 +744,9 @@ impl RustCord {
                 self.save_prefs();
             }
         }
+        // "Share my activity" may have changed (or just become known): games
+        // and the detected one come or go with it (only sent when changed).
+        self.sync_rpc_presence();
     }
 
     /// "Play sticker animations" (0 always, 1 on interaction, 2 never), as
@@ -859,17 +810,14 @@ impl RustCord {
         let t = self.theme.clone();
         let screen = ctx.screen_rect();
         // (A Connections or Keyboard Shortcuts dialog takes Escape and outside clicks itself.)
-        // (So do the popups of Settings → Profiles.)
+        // (So do the popups of Settings → Profiles, and the invite window.)
         let profile_popup = self.profile_editor.popup_open() || self.tag_picker.is_some() || self.emoji_picker.is_some() || self.custom_status_dialog.is_some() || self.badge_window.is_some();
-        let dialog = super::connections::dialog_open(ctx) || self.shortcuts_open || profile_popup;
+        let dialog = super::connections::dialog_open(ctx) || self.shortcuts_open || profile_popup || self.invites.window.is_some();
         // An open drop-down or popover takes Escape first, as in Server Settings.
         let popup = ctx.memory(|m| m.any_popup_open());
         let mut close = !dialog && !popup && ctx.input(|i| i.key_pressed(Key::Escape));
         // Dimmed app behind.
-        egui::Area::new(egui::Id::new("settings_bg")).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
-            let (r, _) = ui.allocate_exact_size(screen.size(), Sense::click());
-            ui.painter().rect_filled(r, 0.0, Color32::from_black_alpha(170));
-        });
+        crate::style::backdrop(ctx, "settings_bg", Order::Foreground, 170);
         // Discord: the window sits 40 px inside the app's, 1220 px wide at most
         // (in a narrow app it takes all of it, as Discord's does).
         let inset = if screen.width() < 900.0 { 0.0 } else { 40.0 };
@@ -922,7 +870,7 @@ impl RustCord {
                 let av = Rect::from_center_size(pos2(card.left() + 28.0, card.center().y), vec2(40.0, 40.0));
                 paint_avatar(ui, av, Some(me.avatar_or_default(80)), me.display_name());
                 let x = av.right() + 12.0;
-                text_line(ui, x, card.center().y - 9.0, me.display_name(), strong(16.0), t.header_primary, card.right() - 8.0 - x);
+                text_line(ui, x, card.center().y - 9.0, me.display_name(), bold_font(16.0), t.header_primary, card.right() - 8.0 - x);
                 let w = text_line(ui, x, card.center().y + 11.0, crate::i18n::tr("Edit Profiles"), FontId::proportional(13.0), t.text_normal, card.right() - 24.0 - x);
                 ui.painter().text(pos2(x + w + 5.0, card.center().y + 11.0), Align2::LEFT_CENTER, icon::EDIT, icon_font(11.0), t.text_normal);
                 if resp.clicked() {
@@ -1154,7 +1102,7 @@ impl RustCord {
             Some(Ok(_)) => true,
             Some(Err(e)) => {
                 ui.label(RichText::new(crate::i18n::trf("Couldn't load your settings: {e}", &[("e", &e)])).color(t.danger));
-                if ui.button(crate::i18n::tr("Try again")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                if secondary_button(ui, t, "Try again").clicked() {
                     self.api("us:settings", reqwest::Method::GET, "/users/@me/settings", None);
                 }
                 false
@@ -1200,7 +1148,7 @@ impl RustCord {
             let measure = |text: &str| ui.painter().layout_no_wrap(text.to_string(), crate::style::medium(16.0), t.text_normal).size().x;
             let mut right = measure(&value);
             if !button.is_empty() {
-                right += account_button_width(ui, crate::i18n::tr(button)) + 16.0;
+                right += Button::secondary(button).measure(ui) + 16.0;
             }
             if reveal_toggle && !streaming {
                 right += measure(crate::i18n::tr(if reveal { "Hide" } else { "Reveal" })) + 4.0;
@@ -1221,7 +1169,7 @@ impl RustCord {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     if !button.is_empty() {
-                        clicked = account_button(ui, t, button).clicked();
+                        clicked = secondary_button(ui, t, button).clicked();
                         ui.add_space(12.0);
                     }
                     if reveal_toggle && !streaming {
@@ -1580,7 +1528,7 @@ impl RustCord {
                         ui.add_space(10.0);
                         ui.horizontal(|ui| {
                             ui.add_enabled_ui(!busy, |ui| {
-                                if ui.add(Button::new(RichText::new(crate::i18n::tr("Log Out")).size(14.0).color(Color32::WHITE)).fill(t.danger).rounding(8.0).min_size(vec2(0.0, 36.0))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                if action_button(ui, t, "Log Out", ButtonKind::Critical).clicked() {
                                     send = Some((4, reqwest::Method::POST, "/auth/sessions/logout", Some(json!({ "session_id_hashes": [e.device] }))));
                                 }
                             });
@@ -2012,7 +1960,7 @@ impl RustCord {
             Some(Ok(_)) => Some(Vec::new()),
             Some(Err(e)) => {
                 ui.label(RichText::new(crate::i18n::trf("Couldn't load this: {e}", &[("e", &e)])).color(t.danger));
-                if ui.button(crate::i18n::tr("Try again")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                if secondary_button(ui, t, "Try again").clicked() {
                     self.api(tag, reqwest::Method::GET, path.to_string(), None);
                 }
                 None
@@ -2434,6 +2382,11 @@ impl RustCord {
                 if color_swatch(ui, t, Some(&p.gradient()), plain, choice.as_deref() == Some(key.as_str()), p.name).clicked() {
                     new_choice = Some(Some(key));
                 }
+            }
+            // RustCord's own: the plain colours with an accent that goes
+            // round the hue wheel (only while RustCord is in front).
+            if rgb_swatch(ui, t, choice.as_deref() == Some(crate::rgb::CHOICE)).clicked() {
+                new_choice = Some(Some(crate::rgb::CHOICE.into()));
             }
         });
         if let Some(c) = new_choice {
@@ -3023,7 +2976,7 @@ impl RustCord {
                     ui.label(RichText::new(name).font(crate::style::medium(16.0)).color(t.header_primary));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let sure = confirming.as_deref() == Some(id.as_str());
-                        let b = ui.add(Button::new(RichText::new(crate::i18n::tr(if sure { "Click again to confirm" } else { "Deauthorise" })).size(14.0).color(Color32::WHITE)).fill(t.danger).rounding(8.0).min_size(vec2(0.0, 32.0)));
+                        let b = Button::critical(if sure { "Click again to confirm" } else { "Deauthorise" }).size(Size::Sm).show(ui, t);
                         if b.clicked() {
                             if sure {
                                 remove = Some(id.clone());
@@ -3326,8 +3279,8 @@ impl RustCord {
             let w = (ui.available_width() - 140.0).max(120.0);
             let r = ui.add(TextEdit::singleline(&mut self.theme_input).hint_text("https://…/theme.css   or   C:\\path\\to\\theme.css").desired_width(w));
             load |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            load |= ui.add(Button::new(RichText::new(crate::i18n::tr("Load")).color(Color32::WHITE)).fill(t.accent)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
-            reset = ui.button(crate::i18n::tr("Reset")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+            load |= Button::primary("Load").size(Size::Sm).show(ui, t).clicked();
+            reset = Button::secondary("Reset").size(Size::Sm).show(ui, t).clicked();
         });
         if load {
             let src = self.theme_input.clone();
@@ -3374,7 +3327,7 @@ impl RustCord {
         subheading(ui, t, "QuickCSS");
         ui.label(RichText::new(crate::i18n::tr("Variables and fonts set here override the theme, e.g.  :root { --brand-experiment: #e8590c; --font-primary: Arial; }")).color(t.text_muted));
         ui.add(TextEdit::multiline(&mut self.quick_css_input).code_editor().desired_rows(8).desired_width(f32::INFINITY));
-        if ui.button(crate::i18n::tr("Apply QuickCSS")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        if primary_button(ui, t, "Apply QuickCSS").clicked() {
             self.save_quick_css();
         }
     }
@@ -3734,7 +3687,7 @@ impl RustCord {
         let auto = self.voice_ui.prefs.auto_sensitivity_on();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 14.0;
-            let b = ui.add(Button::new(RichText::new(crate::i18n::tr(if testing { "Stop Testing" } else { "Mic Test" })).size(14.0).color(Color32::WHITE)).fill(t.accent).rounding(8.0).min_size(vec2(112.0, 36.0)));
+            let b = primary_button(ui, t, if testing { "Stop Testing" } else { "Mic Test" });
             if b.clicked() {
                 self.voice_ui.toggle_mic_test();
             }
@@ -3946,7 +3899,7 @@ impl RustCord {
 /// Small bold caption over a field (Discord: "Microphone", "Speaker Volume").
 fn field_label(ui: &mut Ui, t: &Theme, text: &str) {
     let text = crate::i18n::tr(text);
-    ui.label(RichText::new(text).font(strong(14.0)).color(t.header_primary));
+    ui.label(RichText::new(text).font(bold_font(14.0)).color(t.header_primary));
     ui.add_space(6.0);
 }
 
@@ -4014,6 +3967,10 @@ pub fn mic_meter(ui: &mut Ui, level_db: f32, threshold_db: f32, width: f32) {
     }
 }
 
+/// The invite code of RustCord's community server (About's "Join the
+/// RustCord community"; the button is hidden while this is empty).
+const COMMUNITY_INVITE: &str = "TgKP2PYwc8";
+
 impl RustCord {
     fn about_tab(&mut self, ui: &mut Ui, t: &Theme) {
         ui.horizontal(|ui| {
@@ -4021,12 +3978,19 @@ impl RustCord {
             ui.add_space(12.0);
             ui.vertical(|ui| {
                 ui.add_space(10.0);
-                ui.label(RichText::new("RustCord").font(strong(24.0)).color(t.header_primary));
+                ui.label(RichText::new("RustCord").font(bold_font(24.0)).color(t.header_primary));
                 ui.label(RichText::new(crate::i18n::trf("Version {version}", &[("version", &env!("CARGO_PKG_VERSION"))])).size(14.0).color(t.text_muted));
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if secondary_button(ui, t, "GitHub").clicked() {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                // (Starring happens on GitHub: this opens RustCord's page there,
+                // with its Star button. It was the "GitHub" button.)
+                let star = secondary_button(ui, t, "Star on GitHub").on_hover_text(crate::i18n::tr("Opens RustCord's GitHub page, where you can star it."));
+                if star.clicked() {
                     ui.ctx().open_url(egui::OpenUrl::new_tab(crate::updater::REPO_PAGE));
+                }
+                if !COMMUNITY_INVITE.is_empty() && primary_button(ui, t, "Join the RustCord community").clicked() {
+                    self.follow_invite(COMMUNITY_INVITE.to_string(), None);
                 }
             });
         });

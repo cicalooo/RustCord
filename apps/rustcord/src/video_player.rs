@@ -1,8 +1,9 @@
 //! Discord's inline video player, natively: video attachments and embeds that
-//! carry a real video file (`embed.video.proxy_url`). Windows' Media
-//! Foundation reads the video straight from its address (streaming it, with
-//! range requests for seeking), so playback starts without waiting for a
-//! download and the file is never held in RustCord's memory. The picture is
+//! carry a real video file (`embed.video.proxy_url`). The platform decoder
+//! (Windows' Media Foundation; on Linux, FFmpeg) reads the video straight
+//! from its address (streaming it, with range requests for seeking), so
+//! playback starts without waiting for a download and the file is never held
+//! in RustCord's memory. The picture is
 //! decoded at real speed on one thread, the sound on another as the audio
 //! output asks for it, and kept in step with the picture by its timestamps;
 //! play / pause, seeking, mute and a window-filling mode are driven from the

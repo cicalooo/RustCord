@@ -3,7 +3,7 @@
 
 use crate::backend::{Backend, Command, Event};
 use crate::store::Store;
-use crate::style::{self, Theme};
+use crate::style::{bold_font, self, Theme};
 use discord::gateway::GatewayEvent;
 use discord::model::{
     AllowedMentions, Id, LocalMeta, Message, MessageReference, OutgoingMessage, ReactionEmoji,
@@ -86,6 +86,21 @@ pub struct EditState {
 
 /// Stand-in "server" ID for the Favourites server (no real guild has it).
 pub const FAVORITES: Id = Id(1);
+
+/// Passed to the RustCord a restart starts: it replaces the one running
+/// (which is quitting) rather than asking it to show its window.
+pub const REPLACE_RUNNING: &str = "--replace";
+
+/// Whether this RustCord takes part in the single-instance hand-over (a
+/// second launch shows the running one's window and ends, see `main`). A
+/// demo (`--demo`), a test window (`RUSTCORD_KEEP_OTHERS`) or a developer
+/// build (`cargo run`) neither hands a launch over to a running RustCord nor
+/// takes one over from a launch: they start, and are replaced, as before.
+pub fn single_instance() -> bool {
+    !cfg!(debug_assertions)
+        && std::env::var_os("RUSTCORD_KEEP_OTHERS").is_none()
+        && !std::env::args().any(|a| a == "--demo")
+}
 
 /// Where the system keeps saved logins (the `keyring` crate's store), as the
 /// log names it.
@@ -436,6 +451,9 @@ pub struct RustCord {
     pub add_server: Option<crate::ui::add_server::AddServer>,
     /// A server just created or joined: opened once the gateway delivers it.
     pub open_when_joined: Option<Id>,
+    /// Invites in messages: their cards' lookups, clicked invite links and
+    /// the invite window.
+    pub invites: crate::invites::Invites,
     /// Discover (Discord's server discovery) while it's open.
     pub discover: Option<crate::ui::discover::Discover>,
     /// Discover's server lists and the server being previewed from it.
@@ -491,6 +509,9 @@ pub struct RustCord {
     /// change held back by that limit is due.
     pub rpc_sends: std::collections::VecDeque<Instant>,
     pub rpc_due: Option<Instant>,
+    /// Your Discord settings didn't load: when to ask again, and how many
+    /// tries failed (activity isn't shared until they're known).
+    pub settings_retry: Option<(Instant, u32)>,
     /// Detect Running Games (Settings → Experimental) and Registered Games.
     pub games: crate::games::Games,
     /// When Spotify was last looked at (for "Listening to Spotify").
@@ -532,6 +553,8 @@ pub struct RustCord {
     notified: Option<(Option<Id>, Id)>,
     /// Windows' light / dark mode, looked at every few seconds while followed.
     device_theme_at: Option<Instant>,
+    /// The RGB colour choice's place on the hue wheel (see `rgb.rs`).
+    rgb: crate::rgb::Clock,
     /// The notification-area icon's picks (Open, About, Reset, Restart, Quit).
     tray: Option<std::sync::mpsc::Receiver<crate::tray::TrayAction>>,
     /// Whether the tray icon is actually on screen (a Linux panel can restart).
@@ -704,6 +727,7 @@ impl RustCord {
         let check_frame = cfg!(windows) && prefs.windows_title_bar.is_none() && !gpu.is_empty() && prefs.frame_checked != gpu;
         let frame_check = (check_frame || crate::diagnostics::dev_var_os("RUSTCORD_DEV_FRAME_SHIFT").is_some()).then(crate::window_frame::Check::soon);
 
+        let invites = crate::invites::Invites::new(prefs.invite_lookup_failures.clone(), crate::ui::invite_card::wall_ms());
         let mut app = Self {
             ctx: cc.egui_ctx.clone(),
             backend,
@@ -860,6 +884,7 @@ impl RustCord {
             server_dialog: None,
             add_server: None,
             open_when_joined: None,
+            invites,
             discover: None,
             discovery: Default::default(),
             gateway_session: None,
@@ -888,6 +913,7 @@ impl RustCord {
             rpc_sent: None,
             rpc_sends: Default::default(),
             rpc_due: None,
+            settings_retry: None,
             games: Default::default(),
             spotify_at: None,
             spotify_fresh: false,
@@ -925,6 +951,7 @@ impl RustCord {
             tray_state: Default::default(),
             notified: None,
             device_theme_at: None,
+            rgb: Default::default(),
             tray,
             tray_usable,
             window_hidden: false,
@@ -1050,12 +1077,22 @@ impl RustCord {
         if self.account == Some(id) && self.screen == Screen::Main {
             return;
         }
-        let Some(token) = crate::accounts::token(id) else {
-            // Its login is gone from the credential store: log in again.
-            self.accounts.forget(id);
-            self.toast(crate::i18n::tr("That account needs to log in again."), true);
-            self.open_add_account();
-            return;
+        let token = match crate::accounts::read_token(id) {
+            Ok(Some(token)) => token,
+            Ok(None) => {
+                // Its login is gone from the credential store: log in again.
+                self.accounts.forget(id);
+                self.toast(crate::i18n::tr("That account needs to log in again."), true);
+                self.open_add_account();
+                return;
+            }
+            Err(e) => {
+                // The store didn't answer: the account and its login stay,
+                // for another try.
+                log::warn!("accounts: couldn't read the login from the OS credential store: {e}");
+                self.toast(crate::i18n::tr("Something went wrong. Try again."), true);
+                return;
+            }
         };
         log::info!("accounts: switching account");
         self.leave_account(Some(id));
@@ -1072,6 +1109,12 @@ impl RustCord {
         self.reset_session();
         self.close_session_ui();
         self.forget_loaded();
+        // Unlike Ctrl+R (`refresh`), nothing staged stays: files attached in a
+        // channel both accounts are in would go out with the next account's
+        // message, and a poll, thread draft, favourite GIFs or emoji uses
+        // waiting for Discord would be sent as the next account.
+        self.uploads.clear();
+        self.compose = Default::default();
         self.ctx.forget_all_images();
         crate::diagnostics::release_unused_memory();
         let nav = crate::features::load_nav(crate::features::nav_file(next).as_deref());
@@ -1149,6 +1192,7 @@ impl RustCord {
     /// Close the window for good.
     pub fn quit(&mut self, ctx: &egui::Context) {
         self.quitting = true;
+        crate::tray::set_quitting();
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
@@ -1319,6 +1363,7 @@ impl RustCord {
     }
 
     /// Start a fresh RustCord and close this one (the new one takes over).
+    /// The new one is passed [`REPLACE_RUNNING`].
     /// An installed copy starts the installed program: after an update, the
     /// new version. A test window's stays a test window (`RUSTCORD_KEEP_OTHERS`
     /// is passed on): it leaves the other RustCords and their settings alone.
@@ -1326,18 +1371,31 @@ impl RustCord {
         if let Some(exe) = self.updater.as_ref().and_then(|u| u.exe()).or_else(|| std::env::current_exe().ok()) {
             // (A restart isn't a sign-in: the new window doesn't start in
             // the tray.)
-            let args: Vec<String> = std::env::args().skip(1).filter(|a| a != crate::autostart::START_MINIMIZED).collect();
+            let mut args: Vec<String> = std::env::args().skip(1).filter(|a| a != crate::autostart::START_MINIMIZED && a != REPLACE_RUNNING).collect();
+            // On Windows the new RustCord would otherwise ask this one to show
+            // its window and end (see `main`).
+            if cfg!(windows) {
+                args.push(REPLACE_RUNNING.into());
+            }
             #[cfg(target_os = "linux")]
             let mut cmd = crate::linux::desktop_command(exe);
             #[cfg(not(target_os = "linux"))]
             let mut cmd = std::process::Command::new(exe);
             cmd.args(args);
             match cmd.spawn() {
-                Ok(_) => log::info!("tray: restarting"),
+                Ok(_) => {
+                    log::info!("tray: restarting");
+                    self.quit(ctx);
+                    return;
+                }
                 Err(e) => log::warn!("tray: couldn't restart: {e}"),
             }
+        } else {
+            log::warn!("tray: couldn't restart: no program to start");
         }
-        self.quit(ctx);
+        // Nothing took over: this one stays open rather than leave none.
+        self.show_window(ctx);
+        self.toast(crate::i18n::tr("Something went wrong. Try again."), true);
     }
 
     /// Ctrl + R, like Discord: reload the client where it stands. The session
@@ -1389,6 +1447,9 @@ impl RustCord {
         self.pin_confirm = None;
         // (Their answers would go out with the next account's token.)
         self.stranger_confirm = None;
+        self.captcha = None;
+        // (The last account's playlists and devices.)
+        self.spotify_panel = Default::default();
         self.friend_nickname = None;
         self.threads_popout = None;
         self.thread_panel = None;
@@ -1525,6 +1586,10 @@ impl RustCord {
                 crate::cache::clear_shared();
                 self.token = None;
                 self.screen = Screen::Login;
+                // What the ended session still sends is from a session gone
+                // too (a request's late 401 would otherwise land in the next
+                // login's data).
+                self.session += 1;
             }
         }
     }
@@ -1573,15 +1638,27 @@ impl RustCord {
         self.reply = None;
         self.editing = None;
         self.context_menu = None;
+        // Friend changes and poll votes waiting for the ended session's
+        // answer, which it won't hear (its events are dropped).
+        self.relationship_busy.clear();
+        self.relationship_undo.clear();
+        self.poll_undo.clear();
+        self.settings_retry = None;
     }
 
     // ---- events -----------------------------------------------------------
 
     pub fn pump_events(&mut self) {
-        // (What a replaced session still sends is dropped.)
-        let events: Vec<Event> = self.backend.rx.try_iter().filter(|(s, _)| s.is_none_or(|s| s == self.session)).map(|(_, e)| e).collect();
-        for e in events {
-            self.handle_event(e);
+        // (What a replaced session still sends is dropped. Each event is
+        // checked as its turn comes: one can end the session the rest of the
+        // batch came from.)
+        let events: Vec<_> = self.backend.rx.try_iter().collect();
+        // (Any of them may have brought or changed messages with invites.)
+        self.invites.dirty |= !events.is_empty();
+        for (session, e) in events {
+            if session.is_none_or(|s| s == self.session) {
+                self.handle_event(e);
+            }
         }
     }
 
@@ -1618,7 +1695,12 @@ impl RustCord {
                     log::error!("gateway: fatal: {e}");
                     self.conn = ConnState::Failed(e)
                 }
-                GatewayEvent::AuthFailed => self.login_ended("gateway: Discord rejected the session"),
+                GatewayEvent::AuthFailed => {
+                    // (Another saved account taking over would stop these too,
+                    // but the last one leaves nothing running for the next.)
+                    self.backend.send(Command::SessionOver);
+                    self.login_ended("gateway: Discord rejected the session");
+                }
                 GatewayEvent::Dispatch { name, data } => self.handle_dispatch(&name, data),
             },
             Event::LoginRefused => {
@@ -1682,7 +1764,8 @@ impl RustCord {
                     self.send_failed(old.msg.channel_id, &old.msg.nonce);
                 }
             }
-            Event::AddServer { request, result, captcha } => self.add_server_done(request, result, captcha),
+            Event::AddServer { request, result, captcha, code } => self.add_server_done(request, result, captcha, code),
+            Event::InviteLookedUp { key, answer } => self.invite_looked_up(key, answer),
             Event::SpotifyPlayer(result) => self.spotify_player_answer(result),
             Event::SpotifyMyPlaylists(result) => self.spotify_playlists_answer(result),
             Event::SpotifyFailed(e) => {
@@ -1873,6 +1956,11 @@ impl RustCord {
             Event::Api { tag, result } => {
                 self.api_pending.remove(&tag);
                 let settings = tag == "us:settings";
+                if settings {
+                    // Asked again later, waiting longer each time (30 s up to 10 min).
+                    let tries = if result.is_err() { self.settings_retry.map_or(0, |(_, n)| n) + 1 } else { 0 };
+                    self.settings_retry = (tries > 0).then(|| (Instant::now() + Duration::from_secs(30 << tries.min(5).saturating_sub(1)).min(Duration::from_secs(600)), tries));
+                }
                 self.api_results.insert(tag, result);
                 if settings {
                     self.apply_discord_settings();
@@ -3734,6 +3822,9 @@ impl RustCord {
                 // Light presets use Discord's light theme.
                 let base = if p.light { "light" } else { base.as_str() };
                 self.theme = Theme::preset(base).with_preset(p);
+            } else if self.prefs.theme_color.as_deref() == Some(crate::rgb::CHOICE) {
+                let phase = self.rgb.phase();
+                self.theme = self.theme.clone().with_turning_theme(&crate::rgb::gradient(phase), crate::rgb::accent(phase), crate::rgb::ANGLE, crate::rgb::BASE_MIX);
             } else if self.prefs.theme_color.is_none() && !colors.is_empty() {
                 // (Without a base mix in the settings: 85, what Discord gives this theme.)
                 self.theme = self.theme.clone().with_client_theme(&colors, self.client_theme.angle, self.client_theme.base_mix.unwrap_or(85.0));
@@ -3752,10 +3843,45 @@ impl RustCord {
         if if self.prefs.contrast_sync { crate::tray::system_high_contrast() } else { self.prefs.high_contrast } {
             self.theme = self.theme.clone().high_contrast();
         }
+        if let Some(c) = self.rgb_accent() {
+            self.theme.accent = c;
+        }
         self.theme.apply(&self.ctx);
         // The font it names, if any (#45).
         let fonts = self.theme_report.as_ref().map(|r| r.fonts.clone()).unwrap_or_default();
         crate::style::use_theme_fonts(&self.ctx, &fonts);
+    }
+
+    /// The RGB colour choice's accent where the wheel is now, as
+    /// Accessibility → Saturation shows it (None: RGB isn't picked).
+    fn rgb_accent(&self) -> Option<egui::Color32> {
+        if self.prefs.theme_color.as_deref() != Some(crate::rgb::CHOICE) {
+            return None;
+        }
+        let c = crate::rgb::accent(self.rgb.phase());
+        Some(if self.prefs.saturation < 0.995 { crate::style::desaturate(c, self.prefs.saturation) } else { c })
+    }
+
+    /// Each frame with RGB picked: its colours move on (only while RustCord
+    /// is in front and on screen) and the theme is built again from them.
+    fn rgb_tick(&mut self, ctx: &egui::Context) {
+        if self.prefs.theme_color.as_deref() != Some(crate::rgb::CHOICE) {
+            return;
+        }
+        let (now, minimized) = ctx.input(|i| (i.time, i.viewport().minimized == Some(true)));
+        if let Some(next) = self.rgb.tick(now, crate::rgb::moves(crate::ui::animating(), minimized, self.window_hidden)) {
+            ctx.request_repaint_after(next);
+        }
+        if let Some(c) = self.rgb_accent().filter(|c| *c != self.theme.accent) {
+            if self.theme_report.is_some() {
+                // A custom theme or QuickCSS keeps its own colours: only the
+                // accent turns.
+                self.theme.accent = c;
+                self.theme.apply_accent(ctx);
+            } else {
+                self.apply_theme();
+            }
+        }
     }
 
     /// Your Discord settings arrived (at start, after a change of yours, or
@@ -3986,7 +4112,11 @@ impl RustCord {
         let Some(rect) = self.login.webview_rect else { return };
         let ppp = self.ctx.pixels_per_point();
         let Some(v) = &self.login_view else {
-            match crate::login_view::LoginView::open(frame, &self.ctx, rect, ppp, self.theme.bg_tertiary) {
+            let commands = self.backend.commands();
+            let proxy = move |request, wanted, reply| {
+                let _ = commands.send(Command::PageRequest { request, wanted, reply });
+            };
+            match crate::login_view::LoginView::open(frame, &self.ctx, rect, ppp, self.theme.bg_tertiary, proxy) {
                 Ok(v) => {
                     log::info!("login: login page opened");
                     self.login_view = Some(v);
@@ -4020,6 +4150,8 @@ impl RustCord {
             self.retire_login_view();
             self.login_handed_at = Some(Instant::now());
             self.login_with_token(token);
+        } else {
+            v.deliver_answers();
         }
     }
 
@@ -4040,8 +4172,9 @@ pub struct Perf {
     frames: u32,
     since: Option<Instant>,
     pub parts: Vec<(&'static str, f64)>,
-    /// The painter's counts (frames, draw calls, vertices) at the last log line.
-    painted: [u64; 3],
+    /// The painter's counts (frames, draw calls, vertices, and microseconds
+    /// spent checking, tessellating, painting, presenting) at the last log line.
+    painted: [u64; 7],
 }
 
 impl Perf {
@@ -4091,17 +4224,23 @@ impl Perf {
             let painted = {
                 use std::sync::atomic::Ordering::Relaxed;
                 let c = &eframe::egui_glow::painter::PAINTED;
-                [c.frames.load(Relaxed), c.draws.load(Relaxed), c.vertices.load(Relaxed)]
+                [&c.frames, &c.draws, &c.vertices, &c.check_us, &c.tessellate_us, &c.paint_us, &c.swap_us].map(|a| a.load(Relaxed))
             };
-            let [frames, draws, vertices] = std::array::from_fn(|i| painted[i].saturating_sub(self.painted[i]));
+            let [frames, draws, vertices, check, tessellate, paint, swap] = std::array::from_fn(|i| painted[i].saturating_sub(self.painted[i]));
             self.painted = painted;
             let per = |x: u64| x as f64 / frames.max(1) as f64;
+            // Steps in ms per frame: the check runs every frame, the rest only in painted ones.
+            let per_ms = |us: u64, of: f64| us as f64 / 1000.0 / of.max(1.0);
             log::info!(
-                "perf: {:.1} fps ({:.1} painted, {:.0} draws, {:.0} vertices each); per frame: {}; image caches: files {:.1} MB, decoded {:.1} MB [{}], textures {:.1} MB; glyph atlas {}x{} ({:.0}% full); {}",
+                "perf: {:.1} fps ({:.1} painted, {:.0} draws, {:.0} vertices each; check {:.3}ms a frame, tessellate {:.3}ms, paint {:.3}ms, present {:.3}ms a painted frame); per frame: {}; image caches: files {:.1} MB, decoded {:.1} MB [{}], textures {:.1} MB; glyph atlas {}x{} ({:.0}% full); {}",
                 n / since.elapsed().as_secs_f64(),
                 frames as f64 / since.elapsed().as_secs_f64(),
                 per(draws),
                 per(vertices),
+                per_ms(check, n),
+                per_ms(tessellate, frames as f64),
+                per_ms(paint, frames as f64),
+                per_ms(swap, frames as f64),
                 parts.join(", "),
                 mb(bytes),
                 mb(images),
@@ -4173,8 +4312,7 @@ impl RustCord {
             let dialog = egui::Rect::from_center_size(screen.center(), size);
             ui.painter().rect_filled(dialog, 12.0, t.bg_floating);
             ui.painter().rect_stroke(dialog, 12.0, egui::Stroke::new(1.0_f32, t.border_subtle));
-            let bold = |s: f32| egui::FontId::new(s, egui::FontFamily::Name(crate::style::BOLD.into()));
-            ui.painter().text(egui::pos2(dialog.center().x, dialog.top() + 34.0), egui::Align2::CENTER_CENTER, crate::i18n::tr("Wait! Are you human?"), bold(22.0), t.header_primary);
+            ui.painter().text(egui::pos2(dialog.center().x, dialog.top() + 34.0), egui::Align2::CENTER_CENTER, crate::i18n::tr("Wait! Are you human?"), bold_font(22.0), t.header_primary);
             ui.painter().text(egui::pos2(dialog.center().x, dialog.top() + 62.0), egui::Align2::CENTER_CENTER, crate::i18n::tr("Please confirm you're not a robot."), egui::FontId::proportional(14.0), t.text_muted);
             let area = egui::Rect::from_min_max(dialog.min + egui::vec2(16.0, 84.0), dialog.max - egui::vec2(16.0, 60.0));
             ui.painter().rect_filled(area, 8.0, egui::Color32::from_rgb(0x2b, 0x2d, 0x31));
@@ -4187,7 +4325,7 @@ impl RustCord {
             let button = egui::Rect::from_min_size(egui::pos2(dialog.right() - 16.0 - 96.0, dialog.bottom() - 48.0), egui::vec2(96.0, 36.0));
             let r = ui.interact(button, egui::Id::new("captcha_cancel"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             ui.painter().rect_filled(button, 8.0, if r.hovered() { crate::style::overlay(0.24) } else { crate::style::overlay(0.16) });
-            ui.painter().text(button.center(), egui::Align2::CENTER_CENTER, crate::i18n::tr("Cancel"), bold(14.0), t.header_primary);
+            ui.painter().text(button.center(), egui::Align2::CENTER_CENTER, crate::i18n::tr("Cancel"), bold_font(14.0), t.header_primary);
             cancel |= r.clicked();
         });
         let ppp = ctx.pixels_per_point();
@@ -4257,7 +4395,10 @@ impl RustCord {
                 log::info!("captcha: cancelled");
                 if prompt.profile_save {
                     self.profile_save_cancelled();
-                } else if prompt.server.is_some() {
+                } else if let Some(request) = &prompt.server {
+                    if let crate::features::AddServerRequest::Accept { key, .. } = request {
+                        self.invites.joining.remove(key);
+                    }
                     if let Some(a) = self.add_server.as_mut() {
                         a.busy = false;
                     }
@@ -4723,6 +4864,7 @@ impl eframe::App for RustCord {
         self.close_to_tray(ctx);
         self.handle_shortcuts(ctx);
         self.pump_events();
+        self.invites_tick(ctx);
         if let (Some(action), Some(ch)) = (DEV_ACTION.lock().ok().and_then(|mut a| a.take()), self.current_channel) {
             match action {
                 DevAction::Send(text) => self.send_message(ch, text),
@@ -4739,6 +4881,7 @@ impl eframe::App for RustCord {
         static ALWAYS_ANIMATE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let always = *ALWAYS_ANIMATE.get_or_init(|| crate::diagnostics::dev_var_os("RUSTCORD_DEV_ANIMATE").is_some());
         crate::ui::set_animating(always || ctx.input(|i| i.focused));
+        self.rgb_tick(ctx);
         // Your place goes to disk 2 s after it last changed (and on exit).
         if self.nav_dirty.get().is_some_and(|t| t.elapsed() > Duration::from_secs(2)) {
             self.save_nav();
@@ -4810,6 +4953,7 @@ impl eframe::App for RustCord {
         self.keyboard_combos_ui(ctx);
         self.request_log_ui(ctx);
         self.spam_warnings_ui(ctx);
+        self.invite_window_ui(ctx);
         self.leaving_ui(ctx);
         self.incoming_call_ui(ctx);
         self.toasts_ui(ctx);
@@ -4884,8 +5028,8 @@ impl eframe::App for RustCord {
         }
         // A Discord link clicked in a message goes there in RustCord; one to
         // a place RustCord can't show opens on the web.
-        if let Some(url) = crate::ui::leaving::take_in_app(ctx) {
-            if self.open_in_app(&url) {
+        if let Some((url, message)) = crate::ui::leaving::take_in_app(ctx) {
+            if self.open_in_app(&url, message) {
                 ctx.request_repaint();
             } else {
                 ctx.open_url(egui::OpenUrl::new_tab(url));

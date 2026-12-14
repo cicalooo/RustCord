@@ -5,7 +5,7 @@
 
 use crate::app::RustCord;
 use crate::backend::Command;
-use eframe::egui::{self, vec2, Align2, Button, Color32, Frame, Order, RichText, Sense};
+use eframe::egui::{self, vec2, Align2, Color32, Frame, Order, RichText, Sense};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 
@@ -229,14 +229,9 @@ impl RustCord {
             return;
         }
         let t = self.theme.clone();
-        let screen = ctx.screen_rect();
         let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut turn_on = false;
-        egui::Area::new(egui::Id::new("camera_confirm_bg")).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
-            let (r, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
-            ui.painter().rect_filled(r, 0.0, Color32::from_black_alpha(170));
-            close |= resp.clicked();
-        });
+        close |= crate::style::backdrop(ctx, "camera_confirm_bg", Order::Foreground, 170).clicked();
         let picture = self.camera_test_texture(ctx);
         let error = self.camera.test_error.clone();
         egui::Area::new(egui::Id::new("camera_confirm")).order(Order::Foreground).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
@@ -265,10 +260,9 @@ impl RustCord {
                 }
                 ui.add_space(20.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let go = ui.add_enabled(error.is_none(), Button::new(RichText::new(crate::i18n::tr("Turn On Camera")).font(crate::style::medium(14.0)).color(Color32::WHITE)).fill(t.accent).rounding(8.0).min_size(vec2(0.0, 38.0)));
-                    turn_on = go.clicked();
-                    ui.add_space(8.0);
-                    if ui.add(Button::new(RichText::new(crate::i18n::tr("Cancel")).font(crate::style::medium(14.0)).color(t.header_primary)).frame(false).min_size(vec2(70.0, 38.0))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    ui.spacing_mut().item_spacing.x = 16.0;
+                    turn_on = crate::ui::button::Button::primary("Turn On Camera").enabled(error.is_none()).show(ui, &t).clicked();
+                    if crate::ui::button::text_button(ui, "Cancel", 14.0, t.header_primary).clicked() {
                         close = true;
                     }
                 });
@@ -337,7 +331,7 @@ impl RustCord {
             .nick_in(gid, self.current_channel, user)
             .or_else(|| self.store.users.get(&user).or(self.store.me.as_ref().filter(|m| m.id == user)).map(|u| u.display_name().to_string()))
             .unwrap_or_default();
-        let g = p.layout_no_wrap(name, egui::FontId::new(12.5, egui::FontFamily::Name(crate::style::BOLD.into())), Color32::WHITE);
+        let g = p.layout_no_wrap(name, crate::style::bold_font(12.5), Color32::WHITE);
         let label = egui::Rect::from_min_size(egui::pos2(stage.left() + 8.0, stage.bottom() - 30.0), vec2(g.size().x + 16.0, 22.0));
         p.rect_filled(label, 6.0, Color32::from_black_alpha(170));
         p.galley(egui::pos2(label.left() + 8.0, label.center().y - g.size().y / 2.0), g, Color32::WHITE);

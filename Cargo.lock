@@ -1802,6 +1802,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tokio-tungstenite 0.29.0",
  "wreq",
  "wreq-util",
 ]
@@ -9366,6 +9367,7 @@ dependencies = [
  "btls",
  "btls-sys",
  "bytes",
+ "cookie",
  "futures-util",
  "http",
  "http-body",
@@ -9385,6 +9387,7 @@ dependencies = [
  "tokio",
  "tokio-btls",
  "tokio-tungstenite 0.29.0",
+ "tokio-util",
  "tower",
  "tower-http",
  "url",

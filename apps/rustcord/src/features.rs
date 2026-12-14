@@ -113,6 +113,10 @@ pub struct ComposeTools {
     pub paste_key: bool,
     pub poll: Option<PollDraft>,
     pub new_thread: Option<ThreadDraft>,
+    /// The New Thread panel's message, kept as it was when "thread:create"
+    /// went out (with the channel it was for): it starts the thread once
+    /// Discord has made it, whatever the panel holds by then.
+    pub thread_sent: Option<(Id, String)>,
     /// The composer's next message goes out at this time instead of now.
     pub schedule: Option<(Id, chrono::DateTime<chrono::Local>)>,
     pub schedule_dialog: Option<ScheduleDraft>,
@@ -339,6 +343,10 @@ pub enum AddServerRequest {
     Create(serde_json::Value),
     /// Accept invite `code`; `input` is what was typed.
     Join { code: String, input: String, session: Option<String> },
+    /// Join from an invite card or the invite window (`key` as
+    /// `invites::invite_keys` gives it): the card's `invite_instance_id` and
+    /// where the click came from (`X-Context-Properties`, in Discord's order).
+    Accept { key: String, session: Option<String>, instance: Option<String>, context: Vec<(String, serde_json::Value)> },
 }
 
 /// An image (or GIF clip) open in the in-app media viewer.
@@ -438,7 +446,8 @@ pub struct LocalPrefs {
     pub animate_stickers: u8,
     /// The Nitro colour theme RustCord shows: None = your account's (as set in
     /// Discord), "none" = Discord's plain colours, "preset:<id>" = one of
-    /// Discord's gradient presets.
+    /// Discord's gradient presets, "rgb" = plain colours with an accent that
+    /// goes round the hue wheel (RustCord's own, see `rgb.rs`).
     pub theme_color: Option<String>,
     /// Underline misspelled words in the message box (Discord's "Spellcheck").
     pub spellcheck: bool,
@@ -564,6 +573,10 @@ pub struct LocalPrefs {
     pub experiments: Experiments,
     /// Sites whose links open without "Leaving RustCord" (their subdomains too).
     pub trusted_domains: Vec<String>,
+    /// When looking up a message's invite last failed (Unix ms, the last
+    /// hour): like Discord web (`MessageInviteFailedLookups`), no more
+    /// lookups once there are 100.
+    pub invite_lookup_failures: Vec<i64>,
     /// Each forum's Sort & View choices, by channel id.
     pub forum_views: std::collections::HashMap<String, ForumView>,
     /// Forums whose "Get Started" checklist you dismissed.
@@ -694,6 +707,7 @@ impl Default for LocalPrefs {
             animate_stickers: 0,
             experiments: Experiments::default(),
             trusted_domains: Vec::new(),
+            invite_lookup_failures: Vec::new(),
             forum_views: Default::default(),
             forum_setup_hidden: Vec::new(),
         }

@@ -1,8 +1,8 @@
 //! Everything that moves: GIF embeds ("gifv" from Tenor, Klipy, Giphy… are
 //! MP4 clips), GIF files, animated emoji, avatars and banners. Each is decoded
-//! once in the background (MP4 by Windows' Media Foundation, GIF by the image
-//! crate), scaled to display size, and served to egui as images under
-//! `<url>#vframe=<n>`.
+//! once in the background (MP4/WebM by Windows' Media Foundation, on Linux by
+//! FFmpeg; GIF by the image crate), scaled to display size, and served to
+//! egui as images under `<url>#vframe=<n>`.
 //!
 //! All animations share one clock that redraws at most [`TICK_MS`] apart:
 //! letting each GIF ask for redraws at its own frame times made the window
