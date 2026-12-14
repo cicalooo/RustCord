@@ -966,6 +966,20 @@ pub fn release_idle() {
     }
 }
 
+/// Drop all multi-frame animation buffers immediately while hidden in the tray.
+pub fn release_all_for_hibernate() {
+    let Some(loader) = LOADER.get() else { return };
+    let Ok(mut clips) = loader.clips.lock() else { return };
+    clips.retain(|_, s| !matches!(s, State::Wanted(_, _)));
+    for state in clips.values_mut() {
+        if let State::Ready(clip, _) = state {
+            if clip.len() > 1 {
+                *state = State::Released(Arc::new(clip.still()), false);
+            }
+        }
+    }
+}
+
 impl VideoLoader {
     /// Decode a released clip again. Its file may have to come back from
     /// disk first: then this is simply tried again on the next frame.

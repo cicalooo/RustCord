@@ -466,6 +466,8 @@ pub struct LocalPrefs {
     /// had it off as `close_to_tray`; a new name, so the default reaches
     /// everyone that file already says "off" for.)
     pub minimize_to_tray: bool,
+    /// Release decoded animations and non-emoji textures after 15s hidden in tray.
+    pub low_power_tray: bool,
     /// Windows' own title bar and frame instead of RustCord's (Windows).
     /// None until chosen: RustCord's, unless the start-up check found the
     /// graphics driver drawing the frameless window out of place (see
@@ -656,6 +658,7 @@ impl Default for LocalPrefs {
             share_rustcord: false,
             skin_tone: 0,
             minimize_to_tray: true,
+            low_power_tray: true,
             windows_title_bar: None,
             frame_checked: String::new(),
             start_minimized: false,
@@ -2123,5 +2126,11 @@ mod tests {
         assert!(!super::toggle_bookmark(&mut list, make(1, "Alice", "#general", "")));
         assert_eq!(list.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn low_power_tray_defaults_to_true_for_existing_prefs() {
+        let prefs: super::LocalPrefs = serde_json::from_str("{}").unwrap();
+        assert!(prefs.low_power_tray);
     }
 }

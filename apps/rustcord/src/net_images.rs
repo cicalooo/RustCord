@@ -277,6 +277,8 @@ struct Texture {
 /// are replaced as it plays, not one texture per frame: a 150-frame clip
 /// would otherwise allocate 150 GPU textures (70 MB at 400×300) that then
 /// sit in this cache, and allocate a new one on every frame while playing.
+static TEXTURES: std::sync::OnceLock<Arc<LruTextures>> = std::sync::OnceLock::new();
+
 pub struct LruTextures {
     cache: Mutex<HashMap<(String, egui::TextureOptions), Texture>>,
     last_sweep: Mutex<Instant>,
@@ -284,7 +286,9 @@ pub struct LruTextures {
 
 impl LruTextures {
     pub fn install(ctx: &egui::Context) {
-        ctx.add_texture_loader(Arc::new(Self { cache: Default::default(), last_sweep: Mutex::new(Instant::now()) }));
+        let tex = Arc::new(Self { cache: Default::default(), last_sweep: Mutex::new(Instant::now()) });
+        let _ = TEXTURES.set(tex.clone());
+        ctx.add_texture_loader(tex);
     }
 
     fn forget_decoded(ctx: &egui::Context, uri: &str) {
@@ -339,6 +343,34 @@ impl LruTextures {
             Self::forget_decoded(ctx, b);
         }
     }
+}
+
+/// Immediately release decoded media and non-emoji textures when minimized to tray.
+pub fn release_for_hibernate(ctx: &egui::Context) {
+    drop_stale_decoded();
+    crate::video::release_all_for_hibernate();
+    if let Some(tex) = TEXTURES.get() {
+        let mut gone_clips = HashSet::new();
+        let still_used: HashSet<String> = {
+            let mut cache = tex.cache.lock().expect("textures");
+            cache.retain(|(uri, _), entry| {
+                let keep = is_emoji(uri);
+                if !keep {
+                    if entry.frame.is_some() {
+                        gone_clips.insert(uri.clone());
+                    } else if let Some(b) = gif_base(uri) {
+                        gone_clips.insert(b.to_string());
+                    }
+                }
+                keep
+            });
+            cache.iter().filter_map(|((u, _), entry)| if entry.frame.is_some() { Some(u.clone()) } else { gif_base(u).map(String::from) }).collect()
+        };
+        for b in gone_clips.difference(&still_used) {
+            LruTextures::forget_decoded(ctx, b);
+        }
+    }
+    crate::diagnostics::release_this_threads_memory();
 }
 
 impl TextureLoader for LruTextures {

@@ -571,6 +571,8 @@ pub struct RustCord {
     tray_usable: bool,
     /// The window is hidden in the notification area.
     window_hidden: bool,
+    hidden_since: Option<Instant>,
+    hibernated: bool,
     /// Started at sign-in with "Start RustCord minimized" (Windows): the
     /// window goes to the tray once eframe has shown it (see `update`).
     start_minimized: bool,
@@ -976,6 +978,8 @@ impl RustCord {
             tray,
             tray_usable,
             window_hidden: false,
+            hidden_since: None,
+            hibernated: false,
             start_minimized: crate::autostart::started_minimized(),
             quitting: false,
             laid_out_at: None,
@@ -1229,6 +1233,8 @@ impl RustCord {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
         self.window_hidden = true;
+        self.hidden_since = Some(Instant::now());
+        self.hibernated = false;
         log::info!("window: hidden in the notification area");
     }
 
@@ -1248,6 +1254,8 @@ impl RustCord {
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         self.window_hidden = false;
+        self.hidden_since = None;
+        self.hibernated = false;
     }
 
     /// "Use Windows' Title Bar": Windows' own title bar and frame, or
@@ -4930,6 +4938,19 @@ impl eframe::App for RustCord {
         }
         self.tray_actions(ctx);
         self.poll_compress_results();
+        if self.window_hidden && self.prefs.low_power_tray && !self.hibernated {
+            let grace = Duration::from_secs(15);
+            if let Some(since) = self.hidden_since {
+                let elapsed = since.elapsed();
+                if elapsed >= grace {
+                    crate::net_images::release_for_hibernate(ctx);
+                    self.hibernated = true;
+                    log::info!("window: released media memory while hidden in tray");
+                } else {
+                    ctx.request_repaint_after(grace - elapsed);
+                }
+            }
+        }
         // Toggle Mute / Toggle Deafen keybinds pressed (in any app).
         let (mute, deafen) = crate::hotkey::take_toggles();
         if (mute || deafen) && self.screen == Screen::Main && !self.recording_toggle_key() {

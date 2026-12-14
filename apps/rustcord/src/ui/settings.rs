@@ -2799,6 +2799,10 @@ impl RustCord {
                     self.prefs.minimize_to_tray = v;
                     self.save_prefs();
                 }
+                if let Some(v) = toggle_row(ui, t, "Low-Power Tray Mode", "Release decoded media and textures after 15 seconds hidden in the tray.", self.prefs.low_power_tray) {
+                    self.prefs.low_power_tray = v;
+                    self.save_prefs();
+                }
             } else {
                 note(ui, t, "Clicking X closes RustCord: this desktop doesn't show notification-area icons.");
             }
