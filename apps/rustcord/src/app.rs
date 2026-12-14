@@ -3891,32 +3891,33 @@ impl RustCord {
 
     pub fn apply_theme(&mut self) {
         let base = if self.rencord.theme.base.is_empty() { "dark".to_string() } else { self.rencord.theme.base.clone() };
+        self.theme = Theme::preset(&base);
+        // The Nitro colour theme: RustCord's own pick (Settings → Appearance),
+        // else your account's (a Discord preset or your custom gradient).
+        let account_preset = self.client_theme.preset.and_then(crate::style::gradient_preset);
+        let preset = match self.prefs.theme_color.as_deref() {
+            Some(c) => c.strip_prefix("preset:").and_then(|id| id.parse().ok()).and_then(crate::style::gradient_preset),
+            None => account_preset,
+        };
+        let colors: Vec<egui::Color32> = self.client_theme.colors.iter().filter_map(|c| crate::style::parse_hex(c)).collect();
+        if let Some(p) = preset {
+            // Light presets use Discord's light theme.
+            let base = if p.light { "light" } else { base.as_str() };
+            self.theme = Theme::preset(base).with_preset(p);
+        } else if self.prefs.theme_color.as_deref() == Some(crate::rgb::CHOICE) {
+            let phase = self.rgb.phase();
+            self.theme = self.theme.clone().with_turning_theme(&crate::rgb::gradient(phase), crate::rgb::accent(phase), crate::rgb::ANGLE, crate::rgb::BASE_MIX);
+        } else if self.prefs.theme_color.is_none() && !colors.is_empty() {
+            // (Without a base mix in the settings: 85, what Discord gives this theme.)
+            self.theme = self.theme.clone().with_client_theme(&colors, self.client_theme.angle, self.client_theme.base_mix.unwrap_or(85.0));
+        }
+
         let css = format!("{}\n{}", self.theme_css, self.rencord.theme.quick_css);
         if css.trim().is_empty() {
-            self.theme = Theme::preset(&base);
             self.theme_report = None;
-            // The Nitro colour theme: RustCord's own pick (Settings → Appearance),
-            // else your account's (a Discord preset or your custom gradient).
-            let account_preset = self.client_theme.preset.and_then(crate::style::gradient_preset);
-            let preset = match self.prefs.theme_color.as_deref() {
-                Some(c) => c.strip_prefix("preset:").and_then(|id| id.parse().ok()).and_then(crate::style::gradient_preset),
-                None => account_preset,
-            };
-            let colors: Vec<egui::Color32> = self.client_theme.colors.iter().filter_map(|c| crate::style::parse_hex(c)).collect();
-            if let Some(p) = preset {
-                // Light presets use Discord's light theme.
-                let base = if p.light { "light" } else { base.as_str() };
-                self.theme = Theme::preset(base).with_preset(p);
-            } else if self.prefs.theme_color.as_deref() == Some(crate::rgb::CHOICE) {
-                let phase = self.rgb.phase();
-                self.theme = self.theme.clone().with_turning_theme(&crate::rgb::gradient(phase), crate::rgb::accent(phase), crate::rgb::ANGLE, crate::rgb::BASE_MIX);
-            } else if self.prefs.theme_color.is_none() && !colors.is_empty() {
-                // (Without a base mix in the settings: 85, what Discord gives this theme.)
-                self.theme = self.theme.clone().with_client_theme(&colors, self.client_theme.angle, self.client_theme.base_mix.unwrap_or(85.0));
-            }
         } else {
-            let report = rencord::theme::translate(&css);
-            self.theme = Theme::from_palette(&base, &report.palette);
+            let report = rencord::theme::translate_for(&css, self.theme.light);
+            self.theme = self.theme.clone().apply_palette(&report.palette);
             self.theme_report = Some(report);
         }
         if self.prefs.saturation < 0.995 {

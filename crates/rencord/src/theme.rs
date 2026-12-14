@@ -14,28 +14,76 @@ pub type Rgba = [u8; 4];
 
 /// (slot, human label, CSS variables in priority order)
 pub const SLOTS: &[(&str, &str, &[&str])] = &[
-    ("bg_primary", "Chat background", &["--background-primary", "--background-base-lower", "--bg-base-primary"]),
-    ("bg_secondary", "Channel list", &["--background-secondary", "--background-base-lowest", "--bg-base-secondary"]),
-    ("bg_secondary_alt", "User panel", &["--background-secondary-alt", "--bg-base-tertiary"]),
-    ("bg_tertiary", "Server list", &["--background-tertiary", "--background-base-lowest", "--bg-base-tertiary"]),
-    ("bg_floating", "Menus & popups", &["--background-floating", "--background-surface-high", "--bg-surface-overlay"]),
-    ("bg_hover", "Hovered item", &["--background-modifier-hover", "--bg-mod-faint"]),
-    ("bg_selected", "Selected item", &["--background-modifier-selected", "--bg-mod-strong"]),
-    ("bg_message_hover", "Hovered message", &["--background-message-hover"]),
-    ("bg_mentioned", "Mentioned message", &["--background-mentioned"]),
-    ("input_bg", "Message box", &["--channeltextarea-background", "--input-background", "--bg-base-secondary"]),
-    ("text_normal", "Text", &["--text-normal", "--text-default"]),
-    ("text_muted", "Muted text", &["--text-muted"]),
-    ("header_primary", "Headings", &["--header-primary", "--text-strong"]),
-    ("header_secondary", "Subheadings", &["--header-secondary", "--text-subtle"]),
-    ("interactive_normal", "Channel names", &["--interactive-normal", "--interactive-icon-default"]),
-    ("interactive_hover", "Hovered channel", &["--interactive-hover", "--interactive-icon-hover"]),
-    ("interactive_active", "Selected channel", &["--interactive-active", "--interactive-icon-active"]),
-    ("interactive_muted", "Muted channel", &["--interactive-muted"]),
-    ("text_link", "Links", &["--text-link"]),
-    ("accent", "Accent", &["--brand-experiment", "--brand-500", "--bg-brand", "--brand-experiment-500"]),
-    ("danger", "Danger", &["--status-danger", "--text-danger", "--red-400"]),
+    ("bg_primary", "Chat background", &["--background-primary", "--background-base-lower", "--bg-base-primary", "--chat-background-default", "--bg-overlay-chat", "--bg-4", "--background-shading"]),
+    ("bg_secondary", "Channel list", &["--background-secondary", "--background-base-lowest", "--background-base-low", "--bg-base-secondary", "--bg-3", "--card-shading"]),
+    ("bg_secondary_alt", "User panel", &["--background-secondary-alt", "--bg-base-tertiary", "--bg-2", "--user-popout-overlay"]),
+    ("bg_tertiary", "Server list", &["--background-tertiary", "--background-base-lowest", "--bg-base-tertiary", "--bg-overlay-app-frame", "--bg-4", "--bg-1"]),
+    ("bg_floating", "Menus & popups", &["--background-floating", "--background-surface-high", "--background-surface-higher", "--background-surface-highest", "--bg-surface-overlay", "--popout-shading", "--bg-2"]),
+    ("surface_high", "Raised panels", &["--background-surface-high", "--background-surface-higher", "--bg-surface-raised", "--popout-shading", "--bg-2"]),
+    ("border_subtle", "Hairline borders", &["--border-subtle", "--border-faint", "--border-normal", "--border", "--bg-mod-subtle", "--background-modifier-accent"]),
+    ("bg_hover", "Hovered item", &["--background-modifier-hover", "--bg-mod-faint", "--hover", "--background-modifier-accent"]),
+    ("bg_selected", "Selected item", &["--background-modifier-selected", "--bg-mod-strong", "--active", "--background-modifier-active"]),
+    ("bg_message_hover", "Hovered message", &["--background-message-hover", "--message-hover"]),
+    ("bg_mentioned", "Mentioned message", &["--background-mentioned", "--mention-background", "--mention"]),
+    ("input_bg", "Message box", &["--channeltextarea-background", "--input-background", "--bg-base-secondary", "--bg-3", "--bg-2"]),
+    ("text_normal", "Text", &["--text-normal", "--text-default", "--text-primary", "--text-2", "--text-3"]),
+    ("text_muted", "Muted text", &["--text-muted", "--text-secondary", "--text-4", "--text-5"]),
+    ("header_primary", "Headings", &["--header-primary", "--text-strong", "--text-1"]),
+    ("header_secondary", "Subheadings", &["--header-secondary", "--text-subtle", "--text-3"]),
+    ("channel_default", "Default channels", &["--channels-default", "--channel-color", "--interactive-normal", "--text-4"]),
+    ("interactive_normal", "Channel names", &["--interactive-normal", "--interactive-icon-default", "--channel-color", "--text-3"]),
+    ("interactive_hover", "Hovered channel", &["--interactive-hover", "--interactive-icon-hover", "--channel-hover", "--text-2"]),
+    ("interactive_active", "Selected channel", &["--interactive-active", "--interactive-icon-active", "--channel-selected", "--text-1"]),
+    ("interactive_muted", "Muted channel", &["--interactive-muted", "--text-5"]),
+    ("text_link", "Links", &["--text-link", "--text-brand", "--accent-2", "--url-color"]),
+    ("accent", "Accent", &["--brand-experiment", "--brand-500", "--brand-560", "--brand-400", "--bg-brand", "--brand-experiment-500", "--button-filled-brand-background", "--accent-1", "--accent-2", "--accent-3", "--main-color"]),
+    ("danger", "Danger", &["--status-danger", "--text-danger", "--red-400", "--red-430", "--button-danger-background"]),
 ];
+
+/// BetterDiscord / Vencord JSDoc `@meta` fields parsed from the leading comment block.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ThemeMeta {
+    pub name: Option<String>,
+    pub author: Option<String>,
+    pub version: Option<String>,
+    pub description: Option<String>,
+    pub source: Option<String>,
+}
+
+/// Extract `@name`, `@author`, `@version`, `@description`, `@source` from BetterDiscord/Vencord comments.
+pub fn parse_meta(css: &str) -> ThemeMeta {
+    let mut meta = ThemeMeta::default();
+    let Some(start) = css.find("/**") else { return meta };
+    let rest = &css[start + 3..];
+    let block = rest.find("*/").map_or(rest, |end| &rest[..end]);
+    for line in block.lines() {
+        let trimmed = line.trim().trim_start_matches('*').trim();
+        let Some(tag) = trimmed.strip_prefix('@') else { continue };
+        let Some((k, v)) = tag.split_once(char::is_whitespace) else { continue };
+        let val = v.trim();
+        if val.is_empty() {
+            continue;
+        }
+        let target = match k.to_ascii_lowercase().as_str() {
+            "name" => &mut meta.name,
+            "author" => &mut meta.author,
+            "version" => &mut meta.version,
+            "description" => &mut meta.description,
+            "source" | "website" => &mut meta.source,
+            _ => continue,
+        };
+        if target.is_none() {
+            *target = Some(val.to_string());
+        }
+    }
+    meta
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImportTarget {
+    Https(String),
+    Local(String),
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct Palette(pub BTreeMap<&'static str, Rgba>);
@@ -61,32 +109,67 @@ pub struct Translation {
     pub variables_found: usize,
     pub warnings: Vec<String>,
     pub fonts: Fonts,
+    pub meta: ThemeMeta,
 }
 
-/// URLs from `@import` rules, for the client to fetch and prepend.
-pub fn extract_imports(css: &str) -> Vec<String> {
+/// Extract safe `@import` targets (`https://` URLs and safe relative `.css` paths).
+pub fn extract_all_imports(css: &str) -> Vec<ImportTarget> {
     let css = strip_comments(css);
     let mut out = Vec::new();
     for part in css.split("@import").skip(1) {
         let part = part.trim_start();
         let rest = part.strip_prefix("url(").unwrap_or(part).trim_start();
         let quote = rest.chars().next();
-        let url: String = match quote {
+        let raw: String = match quote {
             Some(q @ ('"' | '\'')) => rest[1..].chars().take_while(|c| *c != q).collect(),
-            _ => rest.chars().take_while(|c| !matches!(c, ')' | ';' | ' ')).collect(),
+            _ => rest.chars().take_while(|c| !matches!(c, ')' | ';' | ' ' | '\t' | '\n' | '\r')).collect(),
         };
-        // https only: a plain-http theme could be swapped by anyone on the network.
+        let url = raw.trim();
         if url.starts_with("https://") {
-            out.push(url);
+            out.push(ImportTarget::Https(url.to_string()));
+        } else if is_safe_local_import(url) {
+            out.push(ImportTarget::Local(url.to_string()));
         }
     }
     out
 }
 
+fn is_safe_local_import(path: &str) -> bool {
+    if path.is_empty()
+        || path.contains("://")
+        || path.starts_with('/')
+        || path.starts_with('\\')
+        || path.starts_with("//")
+        || path.contains('\\')
+    {
+        return false;
+    }
+    let clean = path.split(['?', '#']).next().unwrap_or(path);
+    !clean.is_empty()
+        && clean.to_ascii_lowercase().ends_with(".css")
+        && !clean.split('/').any(|seg| seg == "..")
+}
+
+/// URLs from `@import` rules, for the client to fetch and prepend.
+pub fn extract_imports(css: &str) -> Vec<String> {
+    extract_all_imports(css)
+        .into_iter()
+        .filter_map(|t| match t {
+            ImportTarget::Https(u) => Some(u),
+            ImportTarget::Local(_) => None,
+        })
+        .collect()
+}
+
 pub fn translate(css: &str) -> Translation {
+    translate_for(css, false)
+}
+
+pub fn translate_for(css: &str, light: bool) -> Translation {
+    let meta = parse_meta(css);
     let css = strip_comments(css);
-    let vars = collect_vars(&css);
-    let mut t = Translation { variables_found: vars.len(), fonts: collect_fonts(&css, &vars), ..Default::default() };
+    let vars = collect_vars(&css, light);
+    let mut t = Translation { variables_found: vars.len(), fonts: collect_fonts(&css, &vars, light), meta, ..Default::default() };
 
     for (slot, label, candidates) in SLOTS {
         for var in *candidates {
@@ -119,13 +202,21 @@ fn strip_comments(css: &str) -> String {
     out
 }
 
-fn is_root_like(selector: &str) -> bool {
+fn is_root_like(selector: &str, light: bool) -> bool {
     let s = selector.to_ascii_lowercase();
-    let dark_or_global = [":root", "html", "body", ".theme-dark", ".theme-darker", ".theme-midnight", ".visual-refresh"]
-        .iter()
-        .any(|k| s.contains(k));
-    let light_only = s.contains(".theme-light") && !s.contains(".theme-dark");
-    dark_or_global && !light_only
+    let has_light = s.contains(".theme-light");
+    let has_dark = [".theme-dark", ".theme-darker", ".theme-midnight", ".theme-amoled"].iter().any(|k| s.contains(k));
+    if light {
+        let root = [":root", "html", "body", ".visual-refresh", ".theme-light"].iter().any(|k| s.contains(k));
+        let dark_only = has_dark && !has_light;
+        root && !dark_only
+    } else {
+        let root = [":root", "html", "body", ".visual-refresh", ".theme-dark", ".theme-darker", ".theme-midnight", ".theme-amoled"]
+            .iter()
+            .any(|k| s.contains(k));
+        let light_only = has_light && !has_dark;
+        root && !light_only
+    }
 }
 
 /// Calls `f(selector, declarations)` for every innermost rule block, in
@@ -165,10 +256,10 @@ fn declarations(body: &str) -> impl Iterator<Item = (&str, &str)> {
 }
 
 /// Custom properties declared in root-like rule blocks. Later wins.
-fn collect_vars(css: &str) -> HashMap<String, String> {
+fn collect_vars(css: &str, light: bool) -> HashMap<String, String> {
     let mut vars = HashMap::new();
     each_rule(css, |selector, body| {
-        if is_root_like(selector) {
+        if is_root_like(selector, light) {
             for (name, value) in declarations(body).filter(|(name, _)| name.starts_with("--")) {
                 vars.insert(name.to_string(), value.to_string());
             }
@@ -191,11 +282,11 @@ pub struct Fonts {
 /// wins; then `--font-primary` (`--font-display` without it), the one
 /// Discord's own rules use; a `font-family` on `html`, `body` or `:root` comes
 /// last, as Discord's rules set most elements' font over it.
-fn collect_fonts(css: &str, vars: &HashMap<String, String>) -> Fonts {
+fn collect_fonts(css: &str, vars: &HashMap<String, String>, light: bool) -> Fonts {
     let (mut every, mut root) = (None, None);
     each_rule(css, |selector, body| {
         let every_element = selector.split(',').map(str::trim).any(|s| s == "*" || s.ends_with(" *"));
-        if !every_element && !is_root_like(selector) {
+        if !every_element && !is_root_like(selector, light) {
             return;
         }
         for (_, value) in declarations(body).filter(|(name, _)| name.eq_ignore_ascii_case("font-family")) {
@@ -429,11 +520,15 @@ impl<'a> Calc<'a> {
     }
 }
 
-/// Parse a CSS color. Supports hex, rgb[a](), hsl[a]() (both comma and space
-/// syntax, with `/ alpha`) and a few keywords.
+/// Parse a CSS color. Supports hex, `rgb[a]()`, `hsl[a]()`, `hwb()`, `oklab()`,
+/// `oklch()`, `color-mix()`, and common named colors.
 pub fn parse_color(input: &str) -> Option<Rgba> {
+    parse_color_depth(input, 0)
+}
+
+fn parse_color_depth(input: &str, depth: u8) -> Option<Rgba> {
     // Longer than any colour is written: not worth the parsing.
-    if input.len() > 1024 {
+    if input.len() > 1024 || depth > 4 {
         return None;
     }
     let s = eval_calcs(input.trim()).to_ascii_lowercase();
@@ -442,17 +537,20 @@ pub fn parse_color(input: &str) -> Option<Rgba> {
     if let Some(hex) = s.strip_prefix('#') {
         return parse_hex(hex);
     }
-    match s {
-        "transparent" => return Some([0, 0, 0, 0]),
-        "white" => return Some([255, 255, 255, 255]),
-        "black" => return Some([0, 0, 0, 255]),
-        _ => {}
+    if let Some(named) = named_color(s) {
+        return Some(named);
     }
 
     let open = s.find('(')?;
     let func = &s[..open];
     let close = s.rfind(')')?;
-    let args: Vec<&str> = s[open + 1..close]
+    let body = &s[open + 1..close];
+
+    if func == "color-mix" {
+        return parse_color_mix(body, depth + 1);
+    }
+
+    let args: Vec<&str> = body
         .split(|c: char| c == ',' || c == '/' || c.is_whitespace())
         .filter(|a| !a.is_empty())
         .collect();
@@ -476,16 +574,207 @@ pub fn parse_color(input: &str) -> Option<Rgba> {
             Some([ch(args[0])?, ch(args[1])?, ch(args[2])?, alpha])
         }
         "hsl" | "hsla" => {
-            let h = args[0]
-                .trim_end_matches("deg")
-                .parse::<f64>()
-                .ok()?;
+            let h = parse_angle_deg(args[0])?;
             let pct = |a: &str| a.trim_end_matches('%').parse::<f64>().ok().map(|v| (v / 100.0).clamp(0.0, 1.0));
             let (r, g, b) = hsl_to_rgb(h, pct(args[1])?, pct(args[2])?);
             Some([r, g, b, alpha])
         }
+        "hwb" => {
+            let h = parse_angle_deg(args[0])?;
+            let pct = |a: &str| a.trim_end_matches('%').parse::<f64>().ok().map(|v| (v / 100.0).clamp(0.0, 1.0));
+            let (r, g, b) = hwb_to_rgb(h, pct(args[1])?, pct(args[2])?);
+            Some([r, g, b, alpha])
+        }
+        "oklab" => {
+            let l = parse_oklab_l(args[0])?;
+            let a = parse_oklab_ab(args[1], 0.4)?;
+            let b = parse_oklab_ab(args[2], 0.4)?;
+            let (r, g, b_out) = oklab_to_srgb(l, a, b);
+            Some([r, g, b_out, alpha])
+        }
+        "oklch" => {
+            let l = parse_oklab_l(args[0])?;
+            let c = parse_oklab_ab(args[1], 0.4)?.max(0.0);
+            let h_rad = parse_angle_deg(args[2])?.to_radians();
+            let (r, g, b_out) = oklab_to_srgb(l, c * h_rad.cos(), c * h_rad.sin());
+            Some([r, g, b_out, alpha])
+        }
         _ => None,
     }
+}
+
+fn named_color(s: &str) -> Option<Rgba> {
+    Some(match s {
+        "transparent" => [0, 0, 0, 0],
+        "black" => [0, 0, 0, 255],
+        "white" => [255, 255, 255, 255],
+        "red" => [255, 0, 0, 255],
+        "lime" => [0, 255, 0, 255],
+        "blue" => [0, 0, 255, 255],
+        "yellow" => [255, 255, 0, 255],
+        "cyan" | "aqua" => [0, 255, 255, 255],
+        "magenta" | "fuchsia" => [255, 0, 255, 255],
+        "silver" => [192, 192, 192, 255],
+        "gray" | "grey" => [128, 128, 128, 255],
+        "maroon" => [128, 0, 0, 255],
+        "olive" => [128, 128, 0, 255],
+        "green" => [0, 128, 0, 255],
+        "purple" => [128, 0, 128, 255],
+        "teal" => [0, 128, 128, 255],
+        "navy" => [0, 0, 128, 255],
+        "orange" => [255, 165, 0, 255],
+        "orangered" => [255, 69, 0, 255],
+        "coral" => [255, 127, 80, 255],
+        "salmon" => [250, 128, 114, 255],
+        "tomato" => [255, 99, 71, 255],
+        "gold" => [255, 215, 0, 255],
+        "pink" => [255, 192, 203, 255],
+        "hotpink" => [255, 105, 180, 255],
+        "deeppink" => [255, 20, 147, 255],
+        "violet" => [238, 130, 238, 255],
+        "indigo" => [75, 0, 130, 255],
+        "royalblue" => [65, 105, 225, 255],
+        "dodgerblue" => [30, 144, 255, 255],
+        "deepskyblue" => [0, 191, 255, 255],
+        "skyblue" => [135, 206, 235, 255],
+        "turquoise" => [64, 224, 208, 255],
+        "springgreen" => [0, 255, 127, 255],
+        "crimson" => [220, 20, 60, 255],
+        _ => return None,
+    })
+}
+
+fn parse_angle_deg(a: &str) -> Option<f64> {
+    if let Some(v) = a.strip_suffix("deg") {
+        v.parse().ok()
+    } else if let Some(v) = a.strip_suffix("turn") {
+        Some(v.parse::<f64>().ok()? * 360.0)
+    } else if let Some(v) = a.strip_suffix("rad") {
+        Some(v.parse::<f64>().ok()?.to_degrees())
+    } else if let Some(v) = a.strip_suffix("grad") {
+        Some(v.parse::<f64>().ok()? * 0.9)
+    } else {
+        a.parse().ok()
+    }
+}
+
+fn parse_oklab_l(a: &str) -> Option<f64> {
+    match a.strip_suffix('%') {
+        Some(p) => Some((p.parse::<f64>().ok()? / 100.0).clamp(0.0, 1.0)),
+        None => Some(a.parse::<f64>().ok()?.clamp(0.0, 1.0)),
+    }
+}
+
+fn parse_oklab_ab(a: &str, pct_scale: f64) -> Option<f64> {
+    match a.strip_suffix('%') {
+        Some(p) => Some((p.parse::<f64>().ok()? / 100.0) * pct_scale),
+        None => a.parse::<f64>().ok(),
+    }
+}
+
+fn hwb_to_rgb(h: f64, w: f64, b: f64) -> (u8, u8, u8) {
+    let sum = w + b;
+    let (w, b) = if sum >= 1.0 { (w / sum, b / sum) } else { (w, b) };
+    let (r, g, bl) = hsl_to_rgb(h, 1.0, 0.5);
+    let mix = |v: u8| (((v as f64 / 255.0) * (1.0 - w - b) + w).clamp(0.0, 1.0) * 255.0).round() as u8;
+    (mix(r), mix(g), mix(bl))
+}
+
+/// Standard OKLab → linear sRGB → sRGB conversion (Bjorn Ottosson).
+fn oklab_to_srgb(l: f64, a: f64, b: f64) -> (u8, u8, u8) {
+    let l_ = l + 0.3963377774 * a + 0.2158037573 * b;
+    let m_ = l - 0.1055613458 * a - 0.0638541728 * b;
+    let s_ = l - 0.0894841775 * a - 1.2914855480 * b;
+    let (l3, m3, s3) = (l_ * l_ * l_, m_ * m_ * m_, s_ * s_ * s_);
+    let r_lin = 4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3;
+    let g_lin = -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3;
+    let b_lin = -0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3;
+    let to_srgb = |c: f64| -> u8 {
+        let c = c.clamp(0.0, 1.0);
+        let gamma = if c <= 0.0031308 { 12.92 * c } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+        (gamma * 255.0).round().clamp(0.0, 255.0) as u8
+    };
+    (to_srgb(r_lin), to_srgb(g_lin), to_srgb(b_lin))
+}
+
+fn split_top_level_commas(s: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut level = 0i32;
+    let mut start = 0;
+    for (i, c) in s.char_indices() {
+        match c {
+            '(' => level += 1,
+            ')' => level -= 1,
+            ',' if level == 0 => {
+                parts.push(s[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(s[start..].trim());
+    parts
+}
+
+fn parse_mix_component(part: &str, depth: u8) -> Option<(Rgba, Option<f64>)> {
+    let part = part.trim();
+    // Optional trailing percentage (outside parentheses), e.g. `red 25%` or `25% red`.
+    let mut tokens: Vec<&str> = Vec::new();
+    let mut level = 0i32;
+    let mut start = 0;
+    for (i, c) in part.char_indices() {
+        match c {
+            '(' => level += 1,
+            ')' => level -= 1,
+            w if w.is_whitespace() && level == 0 => {
+                let tok = part[start..i].trim();
+                if !tok.is_empty() {
+                    tokens.push(tok);
+                }
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    let last = part[start..].trim();
+    if !last.is_empty() {
+        tokens.push(last);
+    }
+    match tokens.as_slice() {
+        [color] => Some((parse_color_depth(color, depth)?, None)),
+        [a, b] => {
+            if let Some(pct) = b.strip_suffix('%').and_then(|v| v.parse::<f64>().ok()) {
+                Some((parse_color_depth(a, depth)?, Some(pct.clamp(0.0, 100.0) / 100.0)))
+            } else if let Some(pct) = a.strip_suffix('%').and_then(|v| v.parse::<f64>().ok()) {
+                Some((parse_color_depth(b, depth)?, Some(pct.clamp(0.0, 100.0) / 100.0)))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn parse_color_mix(body: &str, depth: u8) -> Option<Rgba> {
+    let parts = split_top_level_commas(body);
+    if parts.len() != 3 || !parts[0].starts_with("in ") {
+        return None;
+    }
+    let (c1, p1) = parse_mix_component(parts[1], depth)?;
+    let (c2, p2) = parse_mix_component(parts[2], depth)?;
+    let (w1, w2) = match (p1, p2) {
+        (Some(a), Some(b)) => (a, b),
+        (Some(a), None) => (a, 1.0 - a),
+        (None, Some(b)) => (1.0 - b, b),
+        (None, None) => (0.5, 0.5),
+    };
+    let sum = w1 + w2;
+    if sum <= 0.0 {
+        return None;
+    }
+    let (t1, t2) = (w1 / sum, w2 / sum);
+    let mix = |a: u8, b: u8| ((a as f64 * t1 + b as f64 * t2).round().clamp(0.0, 255.0)) as u8;
+    Some([mix(c1[0], c2[0]), mix(c1[1], c2[1]), mix(c1[2], c2[2]), mix(c1[3], c2[3])])
 }
 
 fn parse_alpha(a: &str) -> Option<u8> {
@@ -640,5 +929,57 @@ mod tests {
         // Names stay names: whitespace folded, the absurd dropped.
         assert_eq!(families(&format!("  Comic   Sans MS ,, {} ", "x".repeat(65))), list(&["Comic Sans MS"]));
         assert_eq!(families(&"a,".repeat(40)).len(), 16);
+    }
+
+    #[test]
+    fn parses_bd_meta_and_local_vs_remote_imports() {
+        let css = r#"
+            /**
+             * @name Midnight Glass
+             * @author refact0r
+             * @version 1.2.3
+             * @description Clean theme
+             * @source https://github.com/example/midnight
+             */
+            @import url("https://example.com/base.css");
+            @import "./parts/colors.css";
+            @import "../escape.css";
+            @import "/abs/nope.css";
+            @import url("http://insecure.example/x.css");
+        "#;
+        let meta = parse_meta(css);
+        assert_eq!(meta.name.as_deref(), Some("Midnight Glass"));
+        assert_eq!(meta.author.as_deref(), Some("refact0r"));
+        assert_eq!(meta.version.as_deref(), Some("1.2.3"));
+        assert_eq!(meta.description.as_deref(), Some("Clean theme"));
+        assert_eq!(meta.source.as_deref(), Some("https://github.com/example/midnight"));
+        assert_eq!(
+            extract_all_imports(css),
+            vec![
+                ImportTarget::Https("https://example.com/base.css".into()),
+                ImportTarget::Local("./parts/colors.css".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn translates_modern_css_colors_light_mode_and_bd_tokens() {
+        assert_eq!(parse_color("oklch(0.65 0.15 250 / 0.5)").map(|c| c[3]), Some(128));
+        assert!(parse_color("oklab(0.5 -0.1 0.1)").is_some());
+        assert_eq!(parse_color("hwb(0 0% 0%)"), Some([255, 0, 0, 255]));
+        assert_eq!(parse_color("color-mix(in srgb, #ff0000 50%, #0000ff)"), Some([128, 0, 128, 255]));
+        assert_eq!(parse_color("crimson"), Some([220, 20, 60, 255]));
+
+        let css = r#"
+            .theme-light { --bg-4: #f2f3f5; --text-1: #060607; --border-subtle: #d0d0d5; }
+            .theme-dark { --bg-4: #111214; --text-1: #ffffff; --accent-2: #7289da; }
+        "#;
+        let light = translate_for(css, true);
+        assert_eq!(light.palette.get("bg_primary"), Some([0xf2, 0xf3, 0xf5, 255]));
+        assert_eq!(light.palette.get("header_primary"), Some([0x06, 0x06, 0x07, 255]));
+        assert_eq!(light.palette.get("border_subtle"), Some([0xd0, 0xd0, 0xd5, 255]));
+        let dark = translate_for(css, false);
+        assert_eq!(dark.palette.get("bg_primary"), Some([0x11, 0x12, 0x14, 255]));
+        assert_eq!(dark.palette.get("accent"), Some([0x72, 0x89, 0xda, 255]));
     }
 }

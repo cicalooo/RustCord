@@ -693,22 +693,49 @@ impl Theme {
         t
     }
 
-    /// `base` preset with every slot the translated palette provides replaced.
-    pub fn from_palette(base: &str, p: &Palette) -> Self {
-        let mut t = Self::preset(base);
+    /// Layer translated CSS variables onto an existing theme preset or Nitro/RGB theme.
+    pub fn apply_palette(self, p: &Palette) -> Self {
+        let mut t = self;
         let get = |slot: &str| p.get(slot).map(|[r, g, b, a]| rgba(r, g, b, a));
-        // Surfaces must be opaque: there's nothing behind the window to blend with.
+        // Surfaces must be opaque: unless glass mode is active there's nothing behind to blend with.
         let opaque = |slot: &str| p.get(slot).map(|[r, g, b, _]| Color32::from_rgb(r, g, b));
         macro_rules! set {
             (opaque: $($f:ident),*) => { $( if let Some(c) = opaque(stringify!($f)) { t.$f = c; } )* };
             ($($f:ident),*) => { $( if let Some(c) = get(stringify!($f)) { t.$f = c; } )* };
         }
-        set!(opaque: bg_primary, bg_secondary, bg_secondary_alt, bg_tertiary, bg_floating, input_bg);
+        set!(opaque: bg_primary, bg_secondary, bg_secondary_alt, bg_tertiary, bg_floating, surface_high, input_bg);
         set!(
             bg_hover, bg_selected, bg_message_hover, bg_mentioned, text_normal, text_muted,
-            header_primary, header_secondary, interactive_normal, interactive_hover,
-            interactive_active, interactive_muted, text_link, accent, danger
+            header_primary, header_secondary, channel_default, interactive_normal, interactive_hover,
+            interactive_active, interactive_muted, border_subtle, text_link, accent, danger
         );
+        if opaque("bg_primary").is_some() {
+            t.gradient = None;
+            let light = luminance(t.bg_primary) > 0.45;
+            if light != t.light {
+                t.light = light;
+                let base_name = if light { "light" } else { "dark" };
+                let base = Self::preset(base_name);
+                t.controls = base.controls;
+                t.syntax = base.syntax;
+            }
+            if opaque("surface_high").is_none() {
+                t.surface_high = if opaque("bg_floating").is_some() {
+                    t.bg_floating
+                } else if light {
+                    t.bg_primary.lerp_to_gamma(Color32::BLACK, 0.04)
+                } else {
+                    t.bg_primary.lerp_to_gamma(Color32::WHITE, 0.04)
+                };
+            }
+            if get("border_subtle").is_none() {
+                let ink = if light { 0 } else { 255 };
+                t.border_subtle = rgba(ink, ink, ink, 22);
+            }
+        }
+        if get("channel_default").is_none() && get("interactive_normal").is_some() {
+            t.channel_default = t.interactive_normal;
+        }
         t
     }
 
@@ -2522,5 +2549,22 @@ mod tests {
             assert!((after_a - alone).abs() < 0.01, "{c:?}: {after_a} after a letter, {alone} alone");
         }
         assert_eq!(layout("a\u{300}").rows[0].glyphs[1].advance_width, 0.0);
+    }
+
+    #[test]
+    fn apply_palette_derives_surfaces_and_preserves_gradient_when_accent_only() {
+        let mut quick = rencord::theme::Palette::default();
+        quick.0.insert("accent", [0x11, 0x22, 0x33, 0xFF]);
+        let preset_theme = super::Theme::preset("dark").with_preset(&super::GRADIENT_PRESETS[0]).apply_palette(&quick);
+        assert!(preset_theme.gradient.is_some());
+        assert_eq!(preset_theme.accent, super::Color32::from_rgb(0x11, 0x22, 0x33));
+
+        let mut light_bd = rencord::theme::Palette::default();
+        light_bd.0.insert("bg_primary", [0xF5, 0xF5, 0xF7, 0xFF]);
+        light_bd.0.insert("interactive_normal", [0x33, 0x33, 0x33, 0xFF]);
+        let applied = super::Theme::preset("dark").apply_palette(&light_bd);
+        assert!(applied.light);
+        assert_eq!(applied.channel_default, super::Color32::from_rgb(0x33, 0x33, 0x33));
+        assert_ne!(applied.surface_high, super::Theme::preset("dark").surface_high);
     }
 }
