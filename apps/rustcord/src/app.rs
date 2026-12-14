@@ -416,6 +416,7 @@ pub struct RustCord {
     bookmarks_loaded_for: Option<Id>,
     pub drafts_dirty_at: Option<Instant>,
     drafts_loaded_for: Option<Id>,
+    pub ime_composing: bool,
     /// GIF picker: (search text, results for that search).
     pub gif_picker: Option<crate::features::GifPicker>,
     /// Trending GIFs from the last fetch (the picker shows them at once).
@@ -883,6 +884,7 @@ impl RustCord {
             bookmarks_loaded_for: None,
             drafts_dirty_at: None,
             drafts_loaded_for: None,
+            ime_composing: false,
             gif_picker: None,
             gif_trending: None,
             api_results: HashMap::new(),

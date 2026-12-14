@@ -18,18 +18,111 @@ pub enum Clip {
 /// The clipboard's contents, files and pictures first (Discord uploads
 /// those rather than pasting any text that came with them).
 pub fn read() -> Option<Clip> {
-    let mut cb = arboard::Clipboard::new().ok()?;
-    if let Ok(files) = cb.get().file_list() {
-        if !files.is_empty() {
-            return Some(Clip::Files(files));
+    if let Ok(mut cb) = arboard::Clipboard::new() {
+        if let Ok(files) = cb.get().file_list() {
+            if !files.is_empty() {
+                return Some(Clip::Files(files));
+            }
         }
-    }
-    if let Ok(img) = cb.get_image() {
-        if let Some(png) = encode_png(img.width, img.height, img.bytes.into_owned()) {
-            return Some(Clip::Image(png));
+        if let Ok(img) = cb.get_image() {
+            if let Some(png) = encode_png(img.width, img.height, img.bytes.into_owned()) {
+                return Some(Clip::Image(png));
+            }
         }
+        #[cfg(target_os = "linux")]
+        if let Some(clip) = read_wayland_attachments() {
+            return Some(clip);
+        }
+        return cb.get_text().ok().filter(|t| !t.is_empty()).map(|t| Clip::Text(t.replace("\r\n", "\n")));
     }
-    cb.get_text().ok().filter(|t| !t.is_empty()).map(|t| Clip::Text(t.replace("\r\n", "\n")))
+    #[cfg(target_os = "linux")]
+    if let Some(clip) = read_wayland_attachments() {
+        return Some(clip);
+    }
+    None
+}
+
+/// Under XWayland, Wayland-native screenshot tools / file managers can hold
+/// image or URI selections that arboard's X11 clipboard doesn't see.
+#[cfg(target_os = "linux")]
+fn read_wayland_attachments() -> Option<Clip> {
+    std::env::var_os("WAYLAND_DISPLAY")?;
+    let types = std::process::Command::new("wl-paste")
+        .arg("--list-types")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let mime = choose_wayland_mime(&String::from_utf8_lossy(&types.stdout))?;
+    let data = std::process::Command::new("wl-paste")
+        .args(["--no-newline", "--type", mime])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    if data.stdout.is_empty() {
+        return None;
+    }
+    match mime {
+        "text/uri-list" => {
+            let paths = parse_uri_list(&String::from_utf8_lossy(&data.stdout));
+            (!paths.is_empty()).then_some(Clip::Files(paths))
+        }
+        "image/png" => Some(Clip::Image(data.stdout)),
+        "image/jpeg" | "image/webp" => {
+            let img = image::load_from_memory(&data.stdout).ok()?.to_rgba8();
+            let (w, h) = img.dimensions();
+            encode_png(w as usize, h as usize, img.into_raw()).map(Clip::Image)
+        }
+        _ => None,
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn choose_wayland_mime(types: &str) -> Option<&'static str> {
+    let list: Vec<&str> = types.lines().map(str::trim).collect();
+    ["text/uri-list", "image/png", "image/jpeg", "image/webp"]
+        .into_iter()
+        .find(|candidate| list.contains(candidate))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_uri_list(text: &str) -> Vec<PathBuf> {
+    text.lines()
+        .map(|l| l.trim_end_matches('\r').trim())
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|line| line.strip_prefix("file://"))
+        .map(percent_decode)
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .collect()
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }
 
 /// Just the attachments (files / a picture), or None for text or nothing.
@@ -74,5 +167,22 @@ mod tests {
         let back = image::load_from_memory(&png).expect("decodes").to_rgba8();
         assert_eq!((back.width(), back.height()), (2, 1));
         assert_eq!(back.into_raw(), rgba);
+    }
+
+    #[test]
+    fn wayland_mime_preference_and_uri_list_parsing() {
+        let types = "text/plain\nimage/jpeg\nimage/png\ntext/uri-list\n";
+        assert_eq!(super::choose_wayland_mime(types), Some("text/uri-list"));
+        assert_eq!(super::choose_wayland_mime("image/webp\nimage/png\n"), Some("image/png"));
+        assert_eq!(super::choose_wayland_mime("text/plain\n"), None);
+
+        let uris = "# comment\r\nfile:///tmp/my%20shot%2B1.png\r\nhttps://example.com/skip\r\nfile:///home/user/clip.mp4\r\n";
+        assert_eq!(
+            super::parse_uri_list(uris),
+            vec![
+                std::path::PathBuf::from("/tmp/my shot+1.png"),
+                std::path::PathBuf::from("/home/user/clip.mp4"),
+            ]
+        );
     }
 }

@@ -4661,8 +4661,10 @@ impl RustCord {
             self.mention_keys(ui, ch);
         }
         // Shift + Enter is a new line (egui's `consume_key` ignores an extra
-        // Shift, so it has to be ruled out here).
-        let send = focused && ui.input_mut(|i| !i.modifiers.shift && i.consume_key(Modifiers::NONE, Key::Enter));
+        // Shift, so it has to be ruled out here), and Enter confirming an IME
+        // candidate must not prematurely send the message (#383).
+        let ime_busy = ui.input(|i| update_ime_composing(&mut self.ime_composing, &i.events));
+        let send = focused && !ime_busy && ui.input_mut(|i| !i.modifiers.shift && i.consume_key(Modifiers::NONE, Key::Enter));
         // Appearance → Chat Box → "Show send message button".
         let mut send_clicked = false;
         // (With the right-click menu open, Escape just closes the menu.)
@@ -5908,4 +5910,44 @@ mod tests {
         }
         assert!((60.0..300.0).contains(&offset), "offset after jumping: {offset}");
     }
+
+    #[test]
+    fn ime_composition_blocks_enter_until_after_commit() {
+        use egui::{Event, ImeEvent};
+        let mut composing = false;
+        assert!(!super::update_ime_composing(&mut composing, &[]));
+        assert!(super::update_ime_composing(&mut composing, &[Event::Ime(ImeEvent::Preedit("ni".into()))]));
+        assert!(composing);
+        // Pressing Enter on the commit frame stays guarded; clears afterward.
+        assert!(super::update_ime_composing(&mut composing, &[Event::Ime(ImeEvent::Commit("你".into()))]));
+        assert!(!composing);
+        assert!(!super::update_ime_composing(&mut composing, &[]));
+
+        assert!(super::update_ime_composing(&mut composing, &[Event::Ime(ImeEvent::Preedit("x".into()))]));
+        assert!(!super::update_ime_composing(&mut composing, &[Event::Ime(ImeEvent::Disabled)]));
+    }
+}
+
+fn update_ime_composing(composing: &mut bool, events: &[egui::Event]) -> bool {
+    let mut busy = *composing;
+    for e in events {
+        if let egui::Event::Ime(ime) = e {
+            match ime {
+                egui::ImeEvent::Preedit(s) => {
+                    *composing = !s.is_empty();
+                    busy |= *composing;
+                }
+                egui::ImeEvent::Commit(_) => {
+                    *composing = false;
+                    busy = true;
+                }
+                egui::ImeEvent::Disabled => {
+                    *composing = false;
+                    busy = false;
+                }
+                egui::ImeEvent::Enabled => {}
+            }
+        }
+    }
+    busy
 }
