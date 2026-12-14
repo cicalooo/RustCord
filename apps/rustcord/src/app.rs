@@ -407,9 +407,15 @@ pub struct RustCord {
     pub nav_back: Vec<NavEntry>,
     pub nav_forward: Vec<NavEntry>,
     pub nav_current: Option<NavEntry>,
-    /// Recent mentions popout (title bar inbox): anchor + result.
+    /// Recent mentions / bookmarks popout (title bar inbox): anchor + mentions result.
     pub inbox: Option<(Pos2, Option<Result<Vec<Message>, String>>)>,
     pub inbox_opened_frame: u64,
+    pub inbox_tab: u8,
+    pub bookmark_search: String,
+    pub bookmarks: Vec<crate::features::Bookmark>,
+    bookmarks_loaded_for: Option<Id>,
+    pub drafts_dirty_at: Option<Instant>,
+    drafts_loaded_for: Option<Id>,
     /// GIF picker: (search text, results for that search).
     pub gif_picker: Option<crate::features::GifPicker>,
     /// Trending GIFs from the last fetch (the picker shows them at once).
@@ -869,6 +875,12 @@ impl RustCord {
             nav_current: None,
             inbox: None,
             inbox_opened_frame: 0,
+            inbox_tab: 0,
+            bookmark_search: String::new(),
+            bookmarks: Vec::new(),
+            bookmarks_loaded_for: None,
+            drafts_dirty_at: None,
+            drafts_loaded_for: None,
             gif_picker: None,
             gif_trending: None,
             api_results: HashMap::new(),
@@ -1200,6 +1212,7 @@ impl RustCord {
 
     /// Close the window for good.
     pub fn quit(&mut self, ctx: &egui::Context) {
+        self.flush_drafts();
         self.quitting = true;
         crate::tray::set_quitting();
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1631,6 +1644,7 @@ impl RustCord {
     }
 
     fn reset_session(&mut self) {
+        self.flush_drafts();
         self.store = Store::default();
         self.registry.clear();
         self.registry_asked.clear();
@@ -1646,6 +1660,10 @@ impl RustCord {
         self.channel_scroll.clear();
         self.channel_scroll_restored.clear();
         self.drafts.clear();
+        self.drafts_dirty_at = None;
+        self.drafts_loaded_for = None;
+        self.bookmarks.clear();
+        self.bookmarks_loaded_for = None;
         self.reply = None;
         self.editing = None;
         self.context_menu = None;
@@ -2485,6 +2503,33 @@ impl RustCord {
         crate::features::save_nav(crate::features::nav_file(self.account).as_deref(), &nav);
     }
 
+    pub fn flush_drafts(&mut self) {
+        self.drafts_dirty_at = None;
+        if self.demo {
+            return;
+        }
+        if let Some(account) = self.account {
+            crate::features::save_drafts(crate::features::drafts_file(Some(account)).as_deref(), &self.drafts);
+        }
+    }
+
+    fn sync_account_files(&mut self) {
+        let Some(account) = self.account else { return };
+        if self.demo {
+            return;
+        }
+        if self.drafts_loaded_for != Some(account) {
+            self.drafts_loaded_for = Some(account);
+            for (ch, text) in crate::features::load_drafts(crate::features::drafts_file(Some(account)).as_deref()) {
+                self.drafts.entry(ch).or_insert(text);
+            }
+        }
+        if self.bookmarks_loaded_for != Some(account) {
+            self.bookmarks_loaded_for = Some(account);
+            self.bookmarks = crate::features::load_bookmarks(crate::features::bookmarks_file(Some(account)).as_deref());
+        }
+    }
+
     /// Keep the switcher's picture of the account as READY has it (and, if
     /// the token didn't say whose it was, the login under its account now).
     fn remember_account(&mut self) {
@@ -2496,6 +2541,7 @@ impl RustCord {
             self.account = Some(me.id);
         }
         self.accounts.update(&me);
+        self.sync_account_files();
     }
 
     /// DMs that exist for the user: with Rencord's NoBlockedUsers on, the
@@ -4825,6 +4871,7 @@ impl eframe::App for RustCord {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.save_nav();
         self.save_window_place();
+        self.flush_drafts();
         self.cleanup_compress_temps();
         if self.zoom_unsaved.take().is_some() {
             self.save_prefs();
@@ -4918,6 +4965,10 @@ impl eframe::App for RustCord {
         if self.nav_dirty.get().is_some_and(|t| t.elapsed() > Duration::from_secs(2)) {
             self.save_nav();
         }
+        if self.drafts_dirty_at.is_some_and(|t| t.elapsed() >= Duration::from_secs(2)) {
+            self.flush_drafts();
+        }
+        self.sync_account_files();
         self.save_folds_when_due(ctx);
         // Watched every frame (edges only count once), used by the message box.
         self.compose.paste_key = crate::clipboard::paste_pressed() && ctx.input(|i| i.focused);

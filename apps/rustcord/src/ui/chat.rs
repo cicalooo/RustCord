@@ -4679,6 +4679,7 @@ impl RustCord {
         }
 
         let mut draft = self.drafts.remove(&ch).unwrap_or_default();
+        let prev_draft = draft.clone();
         // Ctrl+V with files or a picture on the clipboard: they become uploads,
         // like Discord (and any text that came with them isn't pasted too).
         let pasting = focused && (self.compose.paste_key || ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)))));
@@ -5036,6 +5037,9 @@ impl RustCord {
                 self.send_message(ch, text);
             }
         }
+        if draft != prev_draft {
+            self.drafts_dirty_at = Some(std::time::Instant::now());
+        }
         self.drafts.insert(ch, draft);
         if let Some(i) = remove {
             self.remove_upload(ch, i);
@@ -5337,6 +5341,7 @@ impl RustCord {
             Pin,
             MarkUnread,
             CopyLink,
+            Bookmark,
             Speak,
             Delete,
             CopyId,
@@ -5418,6 +5423,11 @@ impl RustCord {
                             }
                             if menu_row(ui, &t, icon::LINK, "Copy Message Link", false, false).clicked() {
                                 choice = Some(Choice::CopyLink);
+                            }
+                            let bookmarked = self.bookmarks.iter().any(|b| b.message_id == m.id);
+                            let bm_label = if bookmarked { "Remove Bookmark" } else { "Bookmark Message" };
+                            if menu_row(ui, &t, icon::STAR, bm_label, false, false).clicked() {
+                                choice = Some(Choice::Bookmark);
                             }
                             if menu_row(ui, &t, icon::SPEAK, "Speak Message", false, false).clicked() {
                                 choice = Some(Choice::Speak);
@@ -5505,6 +5515,36 @@ impl RustCord {
                 Choice::Pin => self.ask_pin(m.clone(), !m.pinned),
                 Choice::MarkUnread => self.mark_unread(c, id),
                 Choice::CopyLink => self.copy_link(c, id),
+                Choice::Bookmark => {
+                    let guild_id = self.store.channels.get(&c).and_then(|ch| ch.guild_id).or(m.guild_id);
+                    let channel_label = self.store.channels.get(&c).map(|ch| {
+                        if ch.guild_id.is_some() { format!("#{}", Store::channel_label(ch)) } else { self.store.label(ch) }
+                    }).unwrap_or_else(|| crate::i18n::tr("Unknown channel").to_string());
+                    let snippet = if !m.content.trim().is_empty() {
+                        m.content.clone()
+                    } else if let Some(att) = m.attachments.first() {
+                        att.filename.clone()
+                    } else {
+                        crate::i18n::tr("(attachment)").to_string()
+                    };
+                    let item = crate::features::Bookmark {
+                        message_id: id,
+                        channel_id: c,
+                        guild_id,
+                        author: self.store.name_in(guild_id, Some(c), &m.author),
+                        channel_label,
+                        snippet,
+                        saved_at: crate::app::now_ms() as i64,
+                    };
+                    let added = crate::features::toggle_bookmark(&mut self.bookmarks, item);
+                    if let Some(account) = self.account {
+                        crate::features::save_bookmarks(crate::features::bookmarks_file(Some(account)).as_deref(), &self.bookmarks);
+                    }
+                    self.toast(
+                        crate::i18n::tr(if added { "Message bookmarked." } else { "Bookmark removed." }),
+                        false,
+                    );
+                }
                 Choice::Speak => self.speak(c, id),
                 Choice::Delete => self.ask_delete(m.clone()),
                 Choice::CopyId => ctx.copy_text(m.id.to_string()),

@@ -770,45 +770,119 @@ impl RustCord {
                         let mid = head.top() + 16.0 + 17.0;
                         p.text(pos2(head.left() + 26.0, mid), Align2::CENTER_CENTER, icon::INBOX, icon_font(20.0), t.header_primary);
                         p.text(pos2(head.left() + 44.0, mid), Align2::LEFT_CENTER, "Inbox", bold_font(20.0), t.header_primary);
-                        // The tab strip: Mentions is the one RustCord has.
+                        // The tab strip: Mentions and local Bookmarks.
                         let tab_font = bold_font(14.0);
-                        let tab = Rect::from_min_size(pos2(head.left() + 16.0, head.bottom() - 20.0), vec2(105.6, 20.0));
-                        p.text(pos2(tab.center().x, tab.top() + 7.0), Align2::CENTER_CENTER, crate::i18n::tr("Mentions"), tab_font, brand);
-                        p.rect_filled(Rect::from_min_max(pos2(tab.left(), tab.bottom() - 2.0), tab.right_bottom()), egui::Rounding { nw: 2.0, ne: 2.0, sw: 0.0, se: 0.0 }, brand);
+                        let mentions_tab = Rect::from_min_size(pos2(head.left() + 16.0, head.bottom() - 20.0), vec2(96.0, 20.0));
+                        let bookmarks_tab = Rect::from_min_size(pos2(mentions_tab.right() + 12.0, head.bottom() - 20.0), vec2(124.0, 20.0));
+                        let m_resp = ui.interact(mentions_tab, egui::Id::new("inbox_tab_mentions"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                        let b_resp = ui.interact(bookmarks_tab, egui::Id::new("inbox_tab_bookmarks"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if m_resp.clicked() {
+                            self.inbox_tab = 0;
+                        }
+                        if b_resp.clicked() {
+                            self.inbox_tab = 1;
+                        }
+                        let m_active = self.inbox_tab == 0;
+                        let bm_label = if self.bookmarks.is_empty() {
+                            crate::i18n::tr("Bookmarks").to_string()
+                        } else {
+                            format!("{} ({})", crate::i18n::tr("Bookmarks"), self.bookmarks.len())
+                        };
+                        let m_color = if m_active { brand } else if m_resp.hovered() { t.header_primary } else { t.text_muted };
+                        let b_color = if !m_active { brand } else if b_resp.hovered() { t.header_primary } else { t.text_muted };
+                        p.text(pos2(mentions_tab.center().x, mentions_tab.top() + 7.0), Align2::CENTER_CENTER, crate::i18n::tr("Mentions"), tab_font.clone(), m_color);
+                        p.text(pos2(bookmarks_tab.center().x, bookmarks_tab.top() + 7.0), Align2::CENTER_CENTER, bm_label, tab_font, b_color);
+                        let active_rect = if m_active { mentions_tab } else { bookmarks_tab };
+                        p.rect_filled(Rect::from_min_max(pos2(active_rect.left(), active_rect.bottom() - 2.0), active_rect.right_bottom()), egui::Rounding { nw: 2.0, ne: 2.0, sw: 0.0, se: 0.0 }, brand);
                         p.hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0_f32, t.border_subtle));
                         ScrollArea::vertical().max_height(512.0).min_scrolled_height(512.0).auto_shrink([false, false]).show(ui, |ui| {
                             Frame::none().inner_margin(Margin { left: 16.0, right: 16.0, top: 16.0, bottom: 0.0 }).show(ui, |ui| {
                                 ui.set_width(528.0);
-                                match &result {
-                                    None => {
-                                        // Stand-in messages until the mentions arrive.
-                                        super::chat_placeholder::message_block(ui, 0x1b0c5, 440.0, t.text_normal);
-                                    }
-                                    Some(Err(e)) => {
-                                        ui.colored_label(t.danger, e);
-                                        ui.add_space(16.0);
-                                    }
-                                    Some(Ok(list)) if list.is_empty() => {
+                                if self.inbox_tab == 1 {
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut self.bookmark_search)
+                                            .desired_width(528.0)
+                                            .hint_text(crate::i18n::tr("Search bookmarks…")),
+                                    );
+                                    ui.add_space(12.0);
+                                    let shown: Vec<crate::features::Bookmark> =
+                                        crate::features::filter_bookmarks(&self.bookmarks, &self.bookmark_search).into_iter().cloned().collect();
+                                    if shown.is_empty() {
                                         ui.add_space(24.0);
                                         ui.vertical_centered(|ui| {
-                                            ui.label(bold(crate::i18n::tr("Nobody's mentioned you yet.")).size(16.0).color(t.header_primary));
+                                            ui.label(bold(crate::i18n::tr(if self.bookmarks.is_empty() { "No bookmarked messages yet." } else { "No bookmarks match that search." })).size(16.0).color(t.header_primary));
                                             ui.add_space(4.0);
-                                            ui.label(RichText::new(crate::i18n::tr("When someone @mentions you, it'll show up here.")).size(14.0).color(t.text_muted));
+                                            ui.label(RichText::new(crate::i18n::tr("Right-click any message and pick Bookmark Message to save it here.")).size(14.0).color(t.text_muted));
                                         });
                                         ui.add_space(40.0);
-                                    }
-                                    Some(Ok(list)) => {
-                                        // Runs of mentions from the same channel share a card.
-                                        let mut i = 0;
-                                        while i < list.len() {
-                                            let ch_id = list[i].channel_id;
-                                            let n = list[i..].iter().take_while(|m| m.channel_id == ch_id).count();
-                                            let group = &list[i..i + n];
-                                            i += n;
-                                            if self.inbox_card(ui, &t, group, &mut actions) {
-                                                goto = Some((ch_id, group[0].id));
+                                    } else {
+                                        let mut remove_id: Option<Id> = None;
+                                        for b in shown {
+                                            let card = Frame::none()
+                                                .fill(t.bg_floating)
+                                                .rounding(10.0)
+                                                .inner_margin(Margin::same(12.0))
+                                                .show(ui, |ui| {
+                                                    ui.set_width(504.0);
+                                                    ui.horizontal(|ui| {
+                                                        ui.label(bold(&b.author).size(14.0).color(t.header_primary));
+                                                        ui.label(RichText::new(&b.channel_label).size(12.0).color(t.text_muted));
+                                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                            if ui.small_button("×").on_hover_text(crate::i18n::tr("Remove Bookmark")).clicked() {
+                                                                remove_id = Some(b.message_id);
+                                                            }
+                                                            if ui.small_button(crate::i18n::tr("Jump")).clicked() {
+                                                                goto = Some((b.channel_id, b.message_id));
+                                                            }
+                                                        });
+                                                    });
+                                                    ui.add_space(4.0);
+                                                    ui.label(RichText::new(&b.snippet).size(13.5).color(t.text_normal));
+                                                });
+                                            if card.response.interact(Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                                goto = Some((b.channel_id, b.message_id));
                                             }
+                                            ui.add_space(10.0);
+                                        }
+                                        if let Some(id) = remove_id {
+                                            self.bookmarks.retain(|b| b.message_id != id);
+                                            if let Some(account) = self.account {
+                                                crate::features::save_bookmarks(crate::features::bookmarks_file(Some(account)).as_deref(), &self.bookmarks);
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    match &result {
+                                        None => {
+                                            // Stand-in messages until the mentions arrive.
+                                            super::chat_placeholder::message_block(ui, 0x1b0c5, 440.0, t.text_normal);
+                                        }
+                                        Some(Err(e)) => {
+                                            ui.colored_label(t.danger, e);
                                             ui.add_space(16.0);
+                                        }
+                                        Some(Ok(list)) if list.is_empty() => {
+                                            ui.add_space(24.0);
+                                            ui.vertical_centered(|ui| {
+                                                ui.label(bold(crate::i18n::tr("Nobody's mentioned you yet.")).size(16.0).color(t.header_primary));
+                                                ui.add_space(4.0);
+                                                ui.label(RichText::new(crate::i18n::tr("When someone @mentions you, it'll show up here.")).size(14.0).color(t.text_muted));
+                                            });
+                                            ui.add_space(40.0);
+                                        }
+                                        Some(Ok(list)) => {
+                                            // Runs of mentions from the same channel share a card.
+                                            let mut i = 0;
+                                            while i < list.len() {
+                                                let ch_id = list[i].channel_id;
+                                                let n = list[i..].iter().take_while(|m| m.channel_id == ch_id).count();
+                                                let group = &list[i..i + n];
+                                                i += n;
+                                                if self.inbox_card(ui, &t, group, &mut actions) {
+                                                    goto = Some((ch_id, group[0].id));
+                                                }
+                                                ui.add_space(16.0);
+                                            }
                                         }
                                     }
                                 }

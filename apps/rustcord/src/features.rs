@@ -822,6 +822,100 @@ pub fn save_nav(file: Option<&Path>, nav: &NavState) {
     }
 }
 
+const MAX_SAVED_DRAFTS: usize = 200;
+
+pub fn drafts_file(account: Option<Id>) -> Option<PathBuf> {
+    crate::accounts::config_folder(account?).map(|d| d.join("drafts.json"))
+}
+
+pub fn load_drafts(file: Option<&Path>) -> std::collections::HashMap<Id, String> {
+    let Some(map) = file.and_then(|f| std::fs::read_to_string(f).ok()).and_then(|s| serde_json::from_str::<std::collections::HashMap<String, String>>(&s).ok()) else {
+        return Default::default();
+    };
+    map.into_iter()
+        .filter_map(|(k, v)| (!v.trim().is_empty()).then(|| k.parse::<u64>().ok().map(|id| (Id(id), v))).flatten())
+        .take(MAX_SAVED_DRAFTS)
+        .collect()
+}
+
+pub fn save_drafts(file: Option<&Path>, drafts: &std::collections::HashMap<Id, String>) {
+    let Some(f) = file else { return };
+    let clean: std::collections::BTreeMap<String, String> = drafts
+        .iter()
+        .filter(|(_, text)| !text.trim().is_empty())
+        .take(MAX_SAVED_DRAFTS)
+        .map(|(ch, text)| (ch.0.to_string(), text.clone()))
+        .collect();
+    write_json(f, &clean);
+}
+
+/// Locally saved message bookmark (`bookmarks.json` per account).
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct Bookmark {
+    pub message_id: Id,
+    pub channel_id: Id,
+    pub guild_id: Option<Id>,
+    pub author: String,
+    pub channel_label: String,
+    pub snippet: String,
+    pub saved_at: i64,
+}
+
+pub fn bookmarks_file(account: Option<Id>) -> Option<PathBuf> {
+    crate::accounts::config_folder(account?).map(|d| d.join("bookmarks.json"))
+}
+
+pub fn load_bookmarks(file: Option<&Path>) -> Vec<Bookmark> {
+    file.and_then(|f| std::fs::read_to_string(f).ok())
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_bookmarks(file: Option<&Path>, list: &[Bookmark]) {
+    if let Some(f) = file {
+        write_json(f, &list);
+    }
+}
+
+pub fn truncate_snippet(s: &str, max_chars: usize) -> String {
+    let flat = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out = String::new();
+    for (i, ch) in flat.chars().enumerate() {
+        if i >= max_chars {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Toggle `item` in `list` (returns `true` if added, `false` if removed).
+pub fn toggle_bookmark(list: &mut Vec<Bookmark>, mut item: Bookmark) -> bool {
+    if let Some(pos) = list.iter().position(|b| b.message_id == item.message_id) {
+        list.remove(pos);
+        false
+    } else {
+        item.snippet = truncate_snippet(&item.snippet, 200);
+        list.insert(0, item);
+        true
+    }
+}
+
+pub fn filter_bookmarks<'a>(list: &'a [Bookmark], query: &str) -> Vec<&'a Bookmark> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return list.iter().collect();
+    }
+    list.iter()
+        .filter(|b| {
+            b.snippet.to_ascii_lowercase().contains(&q)
+                || b.author.to_ascii_lowercase().contains(&q)
+                || b.channel_label.to_ascii_lowercase().contains(&q)
+        })
+        .collect()
+}
+
 /// Write a small JSON file whole, then rename it into place, so a crash
 /// never leaves half a file.
 pub fn write_json<T: serde::Serialize>(file: &Path, value: &T) {
@@ -1982,5 +2076,52 @@ mod tests {
             prefs.notification_volume = volume;
             assert_eq!(prefs.notification_gain(), gain, "{volume}");
         }
+    }
+
+    #[test]
+    fn drafts_roundtrip_prunes_empty_and_caps() {
+        let dir = std::env::temp_dir().join(format!("rustcord-drafts-test-{}", std::process::id()));
+        let file = dir.join("drafts.json");
+        let mut drafts = std::collections::HashMap::new();
+        drafts.insert(discord::model::Id(1), "   ".into());
+        for i in 10..260u64 {
+            drafts.insert(discord::model::Id(i), format!("draft {i}"));
+        }
+        super::save_drafts(Some(&file), &drafts);
+        let back = super::load_drafts(Some(&file));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!back.contains_key(&discord::model::Id(1)));
+        assert_eq!(back.len(), super::MAX_SAVED_DRAFTS);
+    }
+
+    #[test]
+    fn bookmarks_toggle_dedup_search_and_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("rustcord-bookmarks-test-{}", std::process::id()));
+        let file = dir.join("bookmarks.json");
+        let mut list = Vec::new();
+        let make = |id, author: &str, ch: &str, snippet: &str| super::Bookmark {
+            message_id: discord::model::Id(id),
+            channel_id: discord::model::Id(99),
+            guild_id: None,
+            author: author.into(),
+            channel_label: ch.into(),
+            snippet: snippet.into(),
+            saved_at: 123,
+        };
+        assert!(super::toggle_bookmark(&mut list, make(1, "Alice", "#general", "hello   world")));
+        assert_eq!(list[0].snippet, "hello world");
+        assert!(super::toggle_bookmark(&mut list, make(2, "Bob", "#rust", &"a".repeat(250))));
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].message_id, discord::model::Id(2));
+        assert!(list[0].snippet.ends_with('…'));
+
+        assert_eq!(super::filter_bookmarks(&list, "alice").len(), 1);
+        assert_eq!(super::filter_bookmarks(&list, "#rust").len(), 1);
+        super::save_bookmarks(Some(&file), &list);
+        assert_eq!(super::load_bookmarks(Some(&file)), list);
+
+        assert!(!super::toggle_bookmark(&mut list, make(1, "Alice", "#general", "")));
+        assert_eq!(list.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
