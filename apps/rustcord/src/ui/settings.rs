@@ -2306,7 +2306,7 @@ impl RustCord {
         let ready = matches!(self.api_results.get("us:settings"), Some(Ok(_)));
         section(ui, t, 0, "Theme");
         let current = if self.rencord.theme.base.is_empty() { "dark".to_string() } else { self.rencord.theme.base.clone() };
-        if let Some(v) = toggle_row(ui, t, "Same as Device Theme", "Match Windows' light or dark mode: the Light theme in light mode, your dark theme otherwise.", self.prefs.theme_follow_device) {
+        if let Some(v) = toggle_row(ui, t, "Same as Device Theme", "Match your system's light or dark mode: the Light theme in light mode, your dark theme otherwise.", self.prefs.theme_follow_device) {
             self.prefs.theme_follow_device = v;
             if v && current != "light" {
                 self.prefs.theme_dark = current.clone();
@@ -2437,7 +2437,7 @@ impl RustCord {
         }
         if no_glass {
             ui.add_space(8.0);
-            note(ui, t, "The see-through window needs Windows 11 22H2 or later, so here the panels stay opaque.");
+            note(ui, t, "The see-through window isn't supported on this system, so here the panels stay opaque.");
         }
 
         section(ui, t, 2, "App Icon");

@@ -348,10 +348,10 @@ fn glass_popover(ui: &Ui, t: &Theme, cog: &egui::Response, glass: &mut GlassSett
                     });
                 });
                 ui.add_space(4.0);
-                note(ui, "When off, RustCord turns solid while you use another window, like Windows' own see-through windows.");
+                note(ui, "When off, RustCord turns solid while you use another window.");
                 if glass.unavailable {
                     ui.add_space(6.0);
-                    note(ui, "The see-through window needs Windows 11 22H2 or later, so here the panels stay opaque.");
+                    note(ui, "The see-through window isn't supported on this system, so here the panels stay opaque.");
                 }
             });
     });

@@ -77,7 +77,12 @@ pub fn set(hwnd: isize, on: bool, dark: bool, unfocused: bool) -> bool {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub fn set(_hwnd: isize, on: bool, _dark: bool, _unfocused: bool) -> bool {
+    on
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn set(_hwnd: isize, _on: bool, _dark: bool, _unfocused: bool) -> bool {
     false
 }

@@ -4148,12 +4148,13 @@ impl RustCord {
     /// see-through while another window is active.
     fn sync_backdrop(&mut self) {
         let asked = (self.prefs.ui_theme.see_through(), !self.theme.light, self.prefs.glass_unfocused);
-        if self.hwnd == 0 || self.backdrop_asked == Some(asked) {
+        if (cfg!(windows) && self.hwnd == 0) || self.backdrop_asked == Some(asked) {
             return;
         }
         self.backdrop_asked = Some(asked);
         let on = crate::backdrop::set(self.hwnd, asked.0, asked.1, asked.2);
         match (asked.0, on) {
+            (true, true) if cfg!(target_os = "linux") => log::info!("see-through window: on (compositor alpha)"),
             (true, true) if asked.2 => log::info!("see-through window: on, asked to stay see-through while unfocused"),
             (true, true) => log::info!("see-through window: on (Windows Acrylic)"),
             (true, false) => log::info!("see-through window: not available on this system, panels stay opaque"),
@@ -4871,8 +4872,10 @@ impl eframe::App for RustCord {
     /// window is see-through (every panel then draws its own share), else
     /// eframe's usual dark grey.
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        if self.see_through {
+        if self.see_through && (!cfg!(target_os = "linux") || self.theme.glass) {
             [0.0; 4]
+        } else if cfg!(target_os = "linux") {
+            egui::Color32::from_rgb(12, 12, 12).to_normalized_gamma_f32()
         } else {
             egui::Color32::from_rgba_unmultiplied(12, 12, 12, 180).to_normalized_gamma_f32()
         }
@@ -5007,6 +5010,12 @@ impl eframe::App for RustCord {
         // between panels show it, not the window's clear colour).
         // (Over the see-through window each panel lays its own share of the
         // gradient: a second layer under them would show.)
+        if cfg!(target_os = "linux") && self.see_through {
+            let want_glass = self.prefs.glass_unfocused || ctx.input(|i| i.focused);
+            if self.theme.glass != want_glass {
+                self.theme.glass = want_glass;
+            }
+        }
         if self.theme.gradient.is_some() && !self.theme.glass {
             let t = self.theme.clone();
             crate::ui::paint_theme_surface(ctx, &ctx.layer_painter(egui::LayerId::background()), ctx.screen_rect(), 0.0, crate::ui::surface::FRAME, &t);

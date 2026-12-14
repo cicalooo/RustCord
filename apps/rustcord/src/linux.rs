@@ -56,6 +56,11 @@ pub fn desktop_command(program: impl AsRef<OsStr>) -> std::process::Command {
     with_env(std::process::Command::new(program), DESKTOP_ENV.get().map(Vec::as_slice).unwrap_or_default())
 }
 
+/// Whether the process was launched inside a Wayland session (even after `prefer_x11` hid `WAYLAND_DISPLAY`).
+pub fn had_wayland() -> bool {
+    FORCED_X11.load(Ordering::Relaxed) || std::env::var_os("WAYLAND_DISPLAY").is_some()
+}
+
 fn with_env(mut cmd: std::process::Command, env: &[(&str, Option<OsString>)]) -> std::process::Command {
     for (name, value) in env {
         match value {

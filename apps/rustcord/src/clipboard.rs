@@ -46,14 +46,16 @@ pub fn read() -> Option<Clip> {
 /// image or URI selections that arboard's X11 clipboard doesn't see.
 #[cfg(target_os = "linux")]
 fn read_wayland_attachments() -> Option<Clip> {
-    std::env::var_os("WAYLAND_DISPLAY")?;
-    let types = std::process::Command::new("wl-paste")
+    if !crate::linux::had_wayland() {
+        return None;
+    }
+    let types = crate::linux::desktop_command("wl-paste")
         .arg("--list-types")
         .output()
         .ok()
         .filter(|o| o.status.success())?;
     let mime = choose_wayland_mime(&String::from_utf8_lossy(&types.stdout))?;
-    let data = std::process::Command::new("wl-paste")
+    let data = crate::linux::desktop_command("wl-paste")
         .args(["--no-newline", "--type", mime])
         .output()
         .ok()

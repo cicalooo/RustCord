@@ -136,6 +136,8 @@ fn main() -> eframe::Result<()> {
     let viewport = viewport.with_decorations(cfg!(windows) && features::windows_title_bar(paths::config_dir().as_deref()));
     #[cfg(target_os = "macos")]
     let viewport = viewport.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false);
+    #[cfg(target_os = "linux")]
+    let viewport = viewport.with_transparent(true);
     let options = eframe::NativeOptions { viewport, ..Default::default() };
     // Dev aid: RUSTCORD_DEV_DISPLAY_HZ=200 paces frames as on a 200 Hz
     // screen, whatever screen the (test) window is on.

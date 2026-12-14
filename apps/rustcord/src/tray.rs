@@ -47,7 +47,7 @@ pub enum TrayAction {
 #[cfg(windows)]
 pub use win::{ask_other_to_show, ask_others_to_quit, cloak, flash_taskbar, from_tray, has_taskbar_button, is_foreground, notify, others_running, remove, round_corners, set_badge, set_quitting, set_tray_state, taskbar_restarted, set_window_icons, start, start_minimized, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
 #[cfg(target_os = "linux")]
-pub use linux::{notify, remove, set_tray_state, start};
+pub use linux::{notify, remove, set_tray_state, start, system_animations, system_high_contrast, system_light_theme};
 
 #[cfg(not(any(windows, target_os = "linux")))]
 pub fn start(_: eframe::egui::Context) -> Option<Receiver<TrayAction>> {
@@ -147,15 +147,15 @@ pub fn add_edit_menu() {
     holder.setSubmenu(Some(&edit));
     bar.addItem(&holder);
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn system_animations() -> bool {
     true
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn system_light_theme() -> bool {
     false
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn system_high_contrast() -> bool {
     false
 }
@@ -447,6 +447,86 @@ mod linux {
         if let Some(handle) = TRAY.get().and_then(|t| t.lock().ok()).and_then(|mut slot| slot.take()) {
             let _ = handle.shutdown();
         }
+    }
+
+    #[derive(Clone, Copy)]
+    struct PortalAppearance {
+        light: bool,
+        high_contrast: bool,
+        animations: bool,
+        checked_at: std::time::Instant,
+    }
+
+    pub(super) fn portal_color_scheme_is_light(scheme: u32) -> bool {
+        scheme == 2
+    }
+
+    pub(super) fn gtk_theme_looks_light(gtk_theme: Option<&str>) -> bool {
+        gtk_theme.is_some_and(|v| v.to_ascii_lowercase().contains(":light"))
+    }
+
+    fn unwrap_portal_value<'a>(mut v: &'a zbus::zvariant::Value<'a>) -> &'a zbus::zvariant::Value<'a> {
+        while let zbus::zvariant::Value::Value(inner) = v {
+            v = inner.as_ref();
+        }
+        v
+    }
+
+    fn read_portal_appearance() -> PortalAppearance {
+        let mut out = PortalAppearance {
+            light: gtk_theme_looks_light(std::env::var("GTK_THEME").ok().as_deref()),
+            high_contrast: false,
+            animations: true,
+            checked_at: std::time::Instant::now(),
+        };
+        let Ok(conn) = zbus::blocking::Connection::session() else { return out };
+        let Ok(proxy) = zbus::blocking::Proxy::new(
+            &conn,
+            "org.freedesktop.portal.Desktop",
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.Settings",
+        ) else {
+            return out;
+        };
+        if let Ok(val) = proxy.call::<_, _, zbus::zvariant::OwnedValue>("ReadOne", &("org.freedesktop.appearance", "color-scheme")) {
+            if let zbus::zvariant::Value::U32(scheme) = unwrap_portal_value(&val) {
+                out.light = portal_color_scheme_is_light(*scheme);
+            }
+        }
+        if let Ok(val) = proxy.call::<_, _, zbus::zvariant::OwnedValue>("ReadOne", &("org.freedesktop.appearance", "contrast")) {
+            if let zbus::zvariant::Value::U32(contrast) = unwrap_portal_value(&val) {
+                out.high_contrast = *contrast == 1;
+            }
+        }
+        if let Ok(val) = proxy.call::<_, _, zbus::zvariant::OwnedValue>("ReadOne", &("org.gnome.desktop.interface", "enable-animations")) {
+            if let zbus::zvariant::Value::Bool(enabled) = unwrap_portal_value(&val) {
+                out.animations = *enabled;
+            }
+        }
+        out
+    }
+
+    fn portal_appearance() -> PortalAppearance {
+        static CACHE: OnceLock<Mutex<Option<PortalAppearance>>> = OnceLock::new();
+        let mutex = CACHE.get_or_init(|| Mutex::new(None));
+        let mut guard = mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let stale = guard.is_none_or(|c| c.checked_at.elapsed() >= std::time::Duration::from_secs(3));
+        if stale {
+            *guard = Some(read_portal_appearance());
+        }
+        guard.expect("populated")
+    }
+
+    pub fn system_light_theme() -> bool {
+        portal_appearance().light
+    }
+
+    pub fn system_high_contrast() -> bool {
+        portal_appearance().high_contrast
+    }
+
+    pub fn system_animations() -> bool {
+        portal_appearance().animations
     }
 }
 
@@ -1494,5 +1574,16 @@ mod tests {
             assert_eq!(px, red, "expected dot pixel at size {size}");
             assert_eq!(img.get_pixel(0, 0).0, [0, 0, 0, 0]);
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn portal_color_scheme_and_gtk_theme_mapping() {
+        assert!(!super::linux::portal_color_scheme_is_light(0));
+        assert!(!super::linux::portal_color_scheme_is_light(1));
+        assert!(super::linux::portal_color_scheme_is_light(2));
+        assert!(super::linux::gtk_theme_looks_light(Some("Adwaita:light")));
+        assert!(!super::linux::gtk_theme_looks_light(Some("Adwaita:dark")));
+        assert!(!super::linux::gtk_theme_looks_light(None));
     }
 }
