@@ -256,6 +256,27 @@ fn fullscreen_brackets(painter: &egui::Painter, c: egui::Pos2, size: f32, color:
     }
 }
 
+/// Loop / repeat icon: two curved arrows in a 24×24 box.
+fn loop_arrows(painter: &egui::Painter, c: egui::Pos2, size: f32, color: Color32) {
+    let stroke = Stroke::new(2.0 * size / 24.0, color);
+    let r = 6.0;
+    let arc = |a0: f32, a1: f32| -> Vec<egui::Pos2> {
+        (0..=8)
+            .map(|k| {
+                let a = a0 + (a1 - a0) * (k as f32 / 8.0);
+                icon_pt(c, size, 12.0 + r * a.cos(), 12.0 + r * a.sin())
+            })
+            .collect()
+    };
+    painter.add(egui::Shape::line(arc(std::f32::consts::PI * 1.15, std::f32::consts::PI * 1.95), stroke));
+    painter.add(egui::Shape::line(arc(std::f32::consts::PI * 0.15, std::f32::consts::PI * 0.95), stroke));
+    let head = |tip: egui::Pos2, d1: egui::Pos2, d2: egui::Pos2| {
+        painter.add(egui::Shape::convex_polygon(vec![tip, d1, d2], color, Stroke::NONE));
+    };
+    head(icon_pt(c, size, 18.5, 11.0), icon_pt(c, size, 15.0, 9.0), icon_pt(c, size, 19.5, 7.5));
+    head(icon_pt(c, size, 5.5, 13.0), icon_pt(c, size, 9.0, 15.0), icon_pt(c, size, 4.5, 16.5));
+}
+
 /// Discord's "SPOILER" tag in the middle of hidden media.
 fn spoiler_tag(ui: &Ui, rect: Rect, hovered: bool) {
     let g = ui.painter().layout_no_wrap("SPOILER".into(), bold_font(15.0), Color32::WHITE);
@@ -357,10 +378,24 @@ impl RustCord {
                 _ => super::animated_or_still(ui, e.gif_url().as_deref(), &still, vec2(w, h)),
             };
             let r = ui.add(egui::Image::new(url).fit_to_exact_size(vec2(w, h)).rounding(8.0).sense(Sense::click()));
-            super::note_media(ui, &r, &e.gif_url().unwrap_or_else(|| still.clone()), e.url.as_deref().unwrap_or(&media.url));
-            if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            let link = e.url.clone().unwrap_or_else(|| media.url.clone());
+            super::note_media(ui, &r, &e.gif_url().unwrap_or_else(|| still.clone()), &link);
+            let fav = self.is_favorite_gif(&link);
+            let star_clicked = (ui.rect_contains_pointer(r.rect) || fav)
+                && super::chat::paint_gif_star(ui, r.rect, ui.id().with(("gifv_fav", m.id.0, idx)), fav);
+            if star_clicked {
+                let src = video.clone().unwrap_or_else(|| still.clone());
+                let format = if video.is_some() { 2 } else { 1 };
+                actions.push(UiAction::ToggleFavoriteGif(discord::settings_proto::FavoriteGif {
+                    url: link,
+                    format,
+                    src,
+                    width: dw as u32,
+                    height: dh as u32,
+                    order: 0,
+                }));
+            } else if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 let image = e.gif_url().unwrap_or_else(|| still.clone());
-                let link = e.url.clone().unwrap_or_else(|| media.url.clone());
                 actions.push(UiAction::View(crate::features::MediaView { image, video, link, size: Some((dw, dh)) }));
             }
             return;
@@ -559,38 +594,72 @@ impl RustCord {
         if ui.rect_contains_pointer(rect) || !st.playing || seeking {
             painter.rect_filled(bar, Rounding { sw: rounding, se: rounding, nw: 0.0, ne: 0.0 }, Color32::from_black_alpha(153));
             // 32 px buttons with white 24 px icons: play at the far left,
-            // volume and full screen at the far right.
-            let button = |ui: &mut Ui, left: f32, key: &str, tip: &str| -> (egui::Pos2, bool) {
+            // volume, loop and full screen at the far right.
+            let button = |ui: &mut Ui, left: f32, key: &str, tip: &str| -> (egui::Pos2, egui::Response) {
                 let r = Rect::from_min_size(pos2(left, bar.top()), vec2(32.0, 32.0));
-                let b = ui.interact(r, id.with(key), Sense::click());
-                (r.center(), b.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(crate::i18n::tr(tip)).clicked())
+                let b = ui.interact(r, id.with(key), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(crate::i18n::tr(tip));
+                (r.center(), b)
             };
-            let (c, clicked) = button(ui, bar.left(), "play", if st.playing { "Pause" } else { "Play" });
+            let (c, pb) = button(ui, bar.left(), "play", if st.playing { "Pause" } else { "Play" });
             if st.playing {
                 pause_bars(&painter, c, 24.0, Color32::WHITE);
             } else {
                 play_triangle(&painter, c, 24.0, Color32::WHITE);
             }
-            if clicked {
+            if pb.clicked() {
                 actions.push(UiAction::VideoToggle(url.to_string()));
             }
-            let (c, clicked) = button(ui, bar.right() - 32.0, "full", if p.fullscreen { "Exit Full Screen" } else { "Full Screen" });
+            let (c, fb) = button(ui, bar.right() - 32.0, "full", if p.fullscreen { "Exit Full Screen" } else { "Full Screen" });
             fullscreen_brackets(&painter, c, 24.0, Color32::WHITE);
-            if clicked {
+            if fb.clicked() {
                 actions.push(UiAction::VideoFullscreen);
             }
-            let (c, clicked) = button(ui, bar.right() - 64.0, "mute", if p.muted { "Unmute" } else { "Mute" });
-            painter.text(c, Align2::CENTER_CENTER, if p.muted { icon::MUTE } else { icon::SPEAK }, icon_font(18.0), Color32::WHITE);
-            if clicked {
+            let (c, lb) = button(ui, bar.right() - 64.0, "loop", if p.looping { "Loop: On" } else { "Loop: Off" });
+            loop_arrows(&painter, c, 24.0, if p.looping { self.theme.accent } else { Color32::WHITE });
+            if lb.clicked() {
+                actions.push(UiAction::VideoLoop);
+            }
+            let mute_r = Rect::from_min_size(pos2(bar.right() - 96.0, bar.top()), vec2(32.0, 32.0));
+            let mb = ui.interact(mute_r, id.with("mute"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            let vol_glyph = if p.muted || p.volume <= 0.0 { icon::MUTE } else { icon::SPEAK };
+            painter.text(mute_r.center(), Align2::CENTER_CENTER, vol_glyph, icon_font(18.0), Color32::WHITE);
+            if mb.clicked() {
                 actions.push(UiAction::VideoMute);
             }
+            if mb.hovered() {
+                let dy = ui.input(|i| i.smooth_scroll_delta.y);
+                if dy.abs() > 0.5 {
+                    actions.push(UiAction::VideoVolume((p.volume + dy.signum() * 0.1).clamp(0.0, 1.0)));
+                }
+            }
+            let vol_open_id = id.with("vol_open");
+            let was_open = ui.data(|d| d.get_temp::<bool>(vol_open_id).unwrap_or(false));
+            let show_vol = mb.hovered() || was_open;
+            let mut vol_still_open = false;
+            if show_vol {
+                let pop_pos = pos2(mute_r.left() + 2.0, mute_r.top() - 104.0);
+                let area = egui::Area::new(id.with("vol_pop")).order(egui::Order::Tooltip).fixed_pos(pop_pos).show(ui.ctx(), |ui| {
+                    ui.ctx().move_to_top(ui.layer_id());
+                    Frame::none().fill(Color32::from_black_alpha(220)).rounding(6.0).inner_margin(egui::Margin::symmetric(6.0, 8.0)).show(ui, |ui| {
+                        let mut v = if p.muted { 0.0 } else { p.volume };
+                        let s = ui.add(egui::Slider::new(&mut v, 0.0..=1.0).vertical().show_value(false));
+                        if s.changed() {
+                            actions.push(UiAction::VideoVolume(v));
+                        }
+                        vol_still_open = ui.rect_contains_pointer(ui.min_rect().expand(6.0)) || s.dragged();
+                    });
+                });
+                vol_still_open |= mb.hovered() || ui.rect_contains_pointer(area.response.rect.expand(6.0));
+            }
+            ui.data_mut(|d| d.insert_temp(vol_open_id, vol_still_open));
             // "0:01 / 0:36" after an 8 px gap: 4 px around the text, 2 px
             // around the slash. Left out where the box is too narrow for it.
+            let right_edge = bar.right() - 96.0;
             let total = st.duration.map(crate::video_player::fmt_time).unwrap_or_else(|| "-:--".into());
             let mut x = bar.left() + 32.0 + 8.0 + 4.0;
             let parts = [crate::video_player::fmt_time(st.position), "/".to_string(), total].map(|s| painter.layout_no_wrap(s, crate::style::medium(12.0), Color32::WHITE));
             let time_w = parts.iter().map(|g| g.size().x).sum::<f32>() + 4.0;
-            if x + time_w + 4.0 <= bar.right() - 64.0 {
+            if x + time_w + 4.0 <= right_edge {
                 for (i, g) in parts.into_iter().enumerate() {
                     let w = g.size().x;
                     painter.galley(pos2(x, bar.center().y - g.size().y / 2.0), g, Color32::WHITE);
@@ -601,7 +670,7 @@ impl RustCord {
             }
             // Seek bar in what is left (7 px either side): a 6 px rail with
             // round ends, blurple up to the position, a knob on hover.
-            let rail = Rect::from_min_max(pos2(x + 7.0, bar.center().y - 3.0), pos2(bar.right() - 64.0 - 7.0, bar.center().y + 3.0));
+            let rail = Rect::from_min_max(pos2(x + 7.0, bar.center().y - 3.0), pos2(right_edge - 7.0, bar.center().y + 3.0));
             if rail.width() > 24.0 {
                 let sr = ui.interact(rail.expand2(vec2(0.0, 9.0)), seek_id, Sense::click_and_drag());
                 let frac = match st.duration {
@@ -634,17 +703,43 @@ impl RustCord {
     }
 
     /// The playing video filling the window (the player's full-screen
-    /// button; Esc leaves).
+    /// button; Esc or F leaves).
     pub fn video_fullscreen_ui(&mut self, ctx: &egui::Context) {
         let Some(url) = self.video_player.as_ref().filter(|p| p.fullscreen).map(|p| p.url.clone()) else { return };
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::F)) {
             if let Some(p) = &mut self.video_player {
                 p.fullscreen = false;
             }
             return;
         }
-        let screen = ctx.screen_rect();
         let mut actions = Vec::new();
+        if !ctx.wants_keyboard_input() {
+            let vol = self.video_volume;
+            ctx.input(|i| {
+                if i.key_pressed(egui::Key::Space) {
+                    actions.push(UiAction::VideoToggle(url.clone()));
+                }
+                if i.key_pressed(egui::Key::M) {
+                    actions.push(UiAction::VideoMute);
+                }
+                if i.key_pressed(egui::Key::L) {
+                    actions.push(UiAction::VideoLoop);
+                }
+                if i.key_pressed(egui::Key::ArrowLeft) {
+                    actions.push(UiAction::VideoSeekRelative(-5.0));
+                }
+                if i.key_pressed(egui::Key::ArrowRight) {
+                    actions.push(UiAction::VideoSeekRelative(5.0));
+                }
+                if i.key_pressed(egui::Key::ArrowUp) {
+                    actions.push(UiAction::VideoVolume((vol + 0.1).clamp(0.0, 1.0)));
+                }
+                if i.key_pressed(egui::Key::ArrowDown) {
+                    actions.push(UiAction::VideoVolume((vol - 0.1).clamp(0.0, 1.0)));
+                }
+            });
+        }
+        let screen = ctx.screen_rect();
         egui::Area::new(egui::Id::new("video_fullscreen")).order(egui::Order::Tooltip).fixed_pos(screen.min).show(ctx, |ui| {
             let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
             ui.painter().rect_filled(rect, 0.0, Color32::BLACK);

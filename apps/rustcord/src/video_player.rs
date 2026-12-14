@@ -48,6 +48,7 @@ struct Shared {
 struct Ctl {
     stop: AtomicBool,
     paused: AtomicBool,
+    looping: AtomicBool,
     /// Position (seconds) the picture should jump to.
     seek: Mutex<Option<f64>>,
     /// Bumped on every seek: sound decoded for an older position is dropped.
@@ -91,6 +92,8 @@ pub struct VideoPlayer {
     sink: Option<rodio::Player>,
     audio_started: bool,
     pub muted: bool,
+    pub volume: f32,
+    pub looping: bool,
     /// Fill the window (Discord's full-screen button).
     pub fullscreen: bool,
 }
@@ -228,7 +231,8 @@ impl rodio::Source for StreamSource {
 
 impl VideoPlayer {
     /// Start playing `url`.
-    pub fn start(ctx: &egui::Context, url: String, muted: bool) -> Self {
+    pub fn start(ctx: &egui::Context, url: String, muted: bool, volume: f32) -> Self {
+        let volume = if volume.is_finite() { volume.clamp(0.0, 1.0) } else { 1.0 };
         let shared = Arc::new(Mutex::new(Shared { loading: true, ..Default::default() }));
         let ctl = Arc::new(Ctl::default());
         let (sh, c, ctx2, u) = (shared.clone(), ctl.clone(), ctx.clone(), url.clone());
@@ -241,7 +245,11 @@ impl VideoPlayer {
                 ctx2.request_repaint();
             }
         });
-        Self { url, shared, ctl, texture: None, sink: None, audio_started: false, muted, fullscreen: false }
+        Self { url, shared, ctl, texture: None, sink: None, audio_started: false, muted, volume, looping: false, fullscreen: false }
+    }
+
+    pub fn playback_volume(&self) -> f32 {
+        if self.muted { 0.0 } else { self.volume.clamp(0.0, 1.0) }
     }
 
     pub fn state(&self) -> VideoState {
@@ -272,7 +280,7 @@ impl VideoPlayer {
                 let source = StreamSource { rx, ctl: self.ctl.clone(), current: Vec::new().into_iter(), channels, rate, held: None, exact: true, gen: 0 };
                 match audio.open_source_sink(source) {
                     Ok(sink) => {
-                        sink.set_volume(if self.muted { 0.0 } else { 1.0 });
+                        sink.set_volume(self.playback_volume());
                         self.sink = Some(sink);
                         self.audio_started = false;
                     }
@@ -339,6 +347,15 @@ impl VideoPlayer {
         self.seek_to(d * fraction.clamp(0.0, 1.0) as f64);
     }
 
+    /// Jump forward or backward by `delta_secs` (clamped to `[0, duration]`).
+    pub fn seek_relative(&mut self, delta_secs: f64) {
+        let Ok(s) = self.shared.lock() else { return };
+        let cur = s.position;
+        let max = s.duration.unwrap_or(cur.max(0.0));
+        drop(s);
+        self.seek_to((cur + delta_secs).clamp(0.0, max));
+    }
+
     fn seek_to(&mut self, secs: f64) {
         // The sound falls silent now and resumes when the picture gets there.
         self.ctl.audio_gen.fetch_add(1, Ordering::Relaxed);
@@ -346,15 +363,31 @@ impl VideoPlayer {
             *s = Some(secs);
         }
         if let Ok(mut s) = self.shared.lock() {
+            s.finished = false;
             s.position = secs;
+        }
+    }
+
+    pub fn set_volume(&mut self, volume: f32) {
+        self.volume = if volume.is_finite() { volume.clamp(0.0, 1.0) } else { 1.0 };
+        if self.volume > 0.0 {
+            self.muted = false;
+        }
+        if let Some(s) = &self.sink {
+            s.set_volume(self.playback_volume());
         }
     }
 
     pub fn toggle_mute(&mut self) {
         self.muted = !self.muted;
         if let Some(s) = &self.sink {
-            s.set_volume(if self.muted { 0.0 } else { 1.0 });
+            s.set_volume(self.playback_volume());
         }
+    }
+
+    pub fn toggle_loop(&mut self) {
+        self.looping = !self.looping;
+        self.ctl.looping.store(self.looping, Ordering::Relaxed);
     }
 }
 
@@ -496,7 +529,22 @@ fn run(url: &str, shared: &Arc<Mutex<Shared>>, ctl: &Arc<Ctl>, ctx: &egui::Conte
         if ctl.stop.load(Ordering::Relaxed) {
             return Ok(());
         }
-        // The end: wait for a replay (a seek).
+        if ctl.looping.load(Ordering::Relaxed) {
+            let gen = ctl.audio_gen.fetch_add(1, Ordering::Relaxed) + 1;
+            if let Ok(mut s) = ctl.seek.lock() {
+                *s = Some(0.0);
+            }
+            if let Ok(mut a) = ctl.audio_seek.lock() {
+                *a = Some((0.0, gen));
+            }
+            if let Ok(mut s) = shared.lock() {
+                s.finished = false;
+                s.position = 0.0;
+            }
+            ctl.set_clock(None);
+            continue;
+        }
+        // The end: wait for a replay (a seek or turning Loop on).
         if let Ok(mut s) = shared.lock() {
             s.finished = true;
             s.loading = false;
@@ -508,6 +556,16 @@ fn run(url: &str, shared: &Arc<Mutex<Shared>>, ctl: &Arc<Ctl>, ctx: &egui::Conte
                 return Ok(());
             }
             if ctl.seek.lock().map(|s| s.is_some()).unwrap_or(false) {
+                break;
+            }
+            if ctl.looping.load(Ordering::Relaxed) {
+                let gen = ctl.audio_gen.fetch_add(1, Ordering::Relaxed) + 1;
+                if let Ok(mut s) = ctl.seek.lock() {
+                    *s = Some(0.0);
+                }
+                if let Ok(mut a) = ctl.audio_seek.lock() {
+                    *a = Some((0.0, gen));
+                }
                 break;
             }
             std::thread::sleep(Duration::from_millis(30));
@@ -754,5 +812,63 @@ mod tests {
         tx.send((0, 0.0, vec![1.0; 100])).unwrap();
         tx.send((1, 0.0, vec![2.0; 100])).unwrap();
         assert_eq!(source(rx, &ctl).next(), Some(2.0));
+    }
+
+    #[test]
+    fn volume_clamps_and_mute_preserves_level() {
+        let ctx = egui::Context::default();
+        let mut p = VideoPlayer::start(&ctx, "https://example.com/a.mp4".into(), false, 1.5);
+        p.ctl.stop.store(true, Ordering::Relaxed);
+        assert_eq!(p.volume, 1.0);
+        assert_eq!(p.playback_volume(), 1.0);
+
+        p.set_volume(0.35);
+        assert!((p.playback_volume() - 0.35).abs() < 1e-6);
+
+        p.toggle_mute();
+        assert!(p.muted);
+        assert_eq!(p.playback_volume(), 0.0);
+        assert!((p.volume - 0.35).abs() < 1e-6);
+
+        p.toggle_mute();
+        assert!(!p.muted);
+        assert!((p.playback_volume() - 0.35).abs() < 1e-6);
+
+        p.set_volume(f32::NAN);
+        assert_eq!(p.volume, 1.0);
+        p.set_volume(-0.2);
+        assert_eq!(p.volume, 0.0);
+    }
+
+    #[test]
+    fn seek_relative_and_loop_toggle() {
+        let ctx = egui::Context::default();
+        let mut p = VideoPlayer::start(&ctx, "https://example.com/a.mp4".into(), false, 0.8);
+        p.ctl.stop.store(true, Ordering::Relaxed);
+        {
+            let mut s = p.shared.lock().unwrap();
+            s.duration = Some(12.0);
+            s.position = 4.0;
+        }
+        p.seek_relative(5.0);
+        assert_eq!(p.shared.lock().unwrap().position, 9.0);
+        p.seek_relative(10.0);
+        assert_eq!(p.shared.lock().unwrap().position, 12.0);
+        p.seek_relative(-20.0);
+        assert_eq!(p.shared.lock().unwrap().position, 0.0);
+
+        assert!(!p.looping);
+        p.toggle_loop();
+        assert!(p.looping);
+        assert!(p.ctl.looping.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn video_extensions_recognized() {
+        for ext in ["clip.mp4", "clip.WEBM", "clip.mkv", "clip.mov", "clip.m4v"] {
+            assert!(is_video(ext, None), "{ext}");
+        }
+        assert!(is_video("file.bin", Some("video/mp4")));
+        assert!(!is_video("image.png", Some("image/png")));
     }
 }

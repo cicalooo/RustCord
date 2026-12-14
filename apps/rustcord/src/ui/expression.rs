@@ -1051,7 +1051,7 @@ impl RustCord {
         self.api("expr:frecency", Method::GET, FRECENCY_PATH, None);
     }
 
-    fn frecency_tick(&mut self) {
+    pub(crate) fn frecency_tick(&mut self) {
         self.emoji_sync_tick();
         if let Some(r) = self.api_take("expr:frecency") {
             match r.map(|v| v["settings"].as_str().map(decode_frecency)) {
@@ -1094,12 +1094,20 @@ impl RustCord {
         }
     }
 
+    pub(crate) fn is_favorite_gif(&self, url: &str) -> bool {
+        self.compose.frecency.as_ref().is_some_and(|f| f.is_favorite_gif(url))
+    }
+
     /// The star on a GIF: favourite it, or unfavourite it.
-    fn toggle_favorite_gif(&mut self, gif: FavoriteGif) {
+    pub(crate) fn toggle_favorite_gif(&mut self, gif: FavoriteGif) {
         if self.api_busy("expr:fav") {
             return;
         }
-        let Some(f) = self.compose.frecency.as_ref() else { return };
+        let Some(f) = self.compose.frecency.as_ref() else {
+            self.want_frecency();
+            self.toast(crate::i18n::tr("Loading favourite GIFs — click again in a moment."), false);
+            return;
+        };
         let add = !f.is_favorite_gif(&gif.url);
         self.send_favorite(gif, add, false);
     }

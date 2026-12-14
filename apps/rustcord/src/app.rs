@@ -281,6 +281,7 @@ pub struct RustCord {
     /// The inline video that is playing (one at a time), and its channel.
     pub video_player: Option<crate::video_player::VideoPlayer>,
     pub video_channel: Option<Id>,
+    pub video_volume: f32,
     /// A provider's player (YouTube, Spotify…) open over an embed.
     pub embed_view: Option<crate::embed_view::EmbedView>,
     /// Where the last frame drew the playing embed's box (and the chat's
@@ -799,6 +800,7 @@ impl RustCord {
             audio: Default::default(),
             video_player: None,
             video_channel: None,
+            video_volume: 1.0,
             embed_view: None,
             pending_place: None,
             embed_request: None,
@@ -4659,6 +4661,7 @@ impl RustCord {
     /// the embed is scrolled away or covered), both closed when you leave
     /// the channel.
     fn manage_players(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        self.frecency_tick();
         // The emoji picker's skin tone was changed: remember it.
         let tone = crate::emoji::skin_tone();
         if tone != self.prefs.skin_tone {

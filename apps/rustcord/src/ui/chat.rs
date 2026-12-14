@@ -57,8 +57,12 @@ pub enum UiAction {
     /// Play / pause the inline video at this URL (starting it if needed).
     VideoToggle(String),
     VideoSeek(String, f32),
+    VideoSeekRelative(f64),
     VideoMute,
+    VideoVolume(f32),
+    VideoLoop,
     VideoFullscreen,
+    ToggleFavoriteGif(discord::settings_proto::FavoriteGif),
     /// Open the provider's player (YouTube, Spotify…) over an embed.
     PlayEmbed { key: crate::embed_view::Key, channel: Id, src: String, bg: Color32 },
     /// The ✕ beside an embed: remove all embeds from the message.
@@ -685,6 +689,32 @@ fn cover(w: f32, h: f32, cell: egui::Vec2) -> (f32, f32) {
 
 fn is_gif_attachment(a: &Attachment) -> bool {
     a.content_type.as_deref() == Some("image/gif") || a.filename.to_ascii_lowercase().ends_with(".gif")
+}
+
+fn attachment_fav(a: &Attachment) -> discord::settings_proto::FavoriteGif {
+    discord::settings_proto::FavoriteGif {
+        url: a.url.clone(),
+        format: 1,
+        src: a.url.clone(),
+        width: a.width.unwrap_or(0) as u32,
+        height: a.height.unwrap_or(0) as u32,
+        order: 0,
+    }
+}
+
+/// Top-right hover ★ button for favouriting a GIF in chat. Returns true if clicked.
+pub(super) fn paint_gif_star(ui: &Ui, rect: Rect, id: egui::Id, fav: bool) -> bool {
+    if rect.width() < 48.0 || rect.height() < 48.0 {
+        return false;
+    }
+    let sr = Rect::from_min_size(pos2(rect.right() - 34.0, rect.top() + 6.0), vec2(28.0, 28.0));
+    let r = ui.interact(sr, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    let hot = r.hovered();
+    let gold = Color32::from_rgb(0xf0, 0xb2, 0x32);
+    ui.painter().rect_filled(sr, 6.0, Color32::from_black_alpha(if hot { 210 } else { 150 }));
+    let (glyph, color) = if fav { ("\u{E735}", gold) } else { ("\u{E734}", if hot { gold } else { Color32::WHITE }) };
+    ui.painter().text(sr.center(), Align2::CENTER_CENTER, glyph, icon_font(15.0), color);
+    r.on_hover_text(crate::i18n::tr(if fav { "Remove from Favourites" } else { "Add to Favourites" })).clicked()
 }
 
 /// Start decoding a message's pictures before its row comes into view (in
@@ -1572,7 +1602,7 @@ impl RustCord {
                         v.stop();
                     }
                     self.video_channel = self.current_channel;
-                    self.video_player = Some(crate::video_player::VideoPlayer::start(&self.ctx, url, false));
+                    self.video_player = Some(crate::video_player::VideoPlayer::start(&self.ctx, url, false, self.video_volume));
                 }
             },
             UiAction::VideoSeek(url, f) => {
@@ -1580,9 +1610,25 @@ impl RustCord {
                     p.seek(f);
                 }
             }
+            UiAction::VideoSeekRelative(delta) => {
+                if let Some(p) = &mut self.video_player {
+                    p.seek_relative(delta);
+                }
+            }
             UiAction::VideoMute => {
                 if let Some(p) = &mut self.video_player {
                     p.toggle_mute();
+                }
+            }
+            UiAction::VideoVolume(v) => {
+                self.video_volume = if v.is_finite() { v.clamp(0.0, 1.0) } else { 1.0 };
+                if let Some(p) = &mut self.video_player {
+                    p.set_volume(self.video_volume);
+                }
+            }
+            UiAction::VideoLoop => {
+                if let Some(p) = &mut self.video_player {
+                    p.toggle_loop();
                 }
             }
             UiAction::VideoFullscreen => {
@@ -1590,6 +1636,7 @@ impl RustCord {
                     p.fullscreen = !p.fullscreen;
                 }
             }
+            UiAction::ToggleFavoriteGif(gif) => self.toggle_favorite_gif(gif),
             UiAction::PlayEmbed { key, channel, src, bg } => {
                 // (The webview is kept: the new player loads in it.)
                 if let Some(v) = &mut self.embed_view {
@@ -2881,7 +2928,12 @@ impl RustCord {
                     ui.painter().text(chip.center(), Align2::CENTER_CENTER, "ALT", bold_font(12.0), Color32::WHITE);
                     ui.interact(chip, egui::Id::new(("alt", a.id)), Sense::hover()).on_hover_text(alt);
                 }
-                if r.clicked() {
+                let star_clicked = is_gif_attachment(a)
+                    && (ui.rect_contains_pointer(r.rect) || self.is_favorite_gif(&a.url))
+                    && paint_gif_star(ui, r.rect, egui::Id::new(("gif_fav_att", a.id)), self.is_favorite_gif(&a.url));
+                if star_clicked {
+                    actions.push(UiAction::ToggleFavoriteGif(attachment_fav(a)));
+                } else if r.clicked() {
                     actions.push(UiAction::View(attachment_view(a)));
                 }
                 r.on_hover_cursor(CursorIcon::PointingHand);
@@ -2950,7 +3002,12 @@ impl RustCord {
                 ui.painter().rect_filled(rect, rounding, crate::style::overlay(0.06));
                 super::paint_cover(ui, rect, &picture_url(a, cw, ch), rounding);
                 super::note_media(ui, &resp, if proxy.starts_with("bytes://") { proxy } else { &a.url }, &a.url);
-                if resp.clicked() {
+                let star_clicked = is_gif_attachment(a)
+                    && (ui.rect_contains_pointer(rect) || self.is_favorite_gif(&a.url))
+                    && paint_gif_star(ui, rect, scope.with(("gif_fav", a.id)), self.is_favorite_gif(&a.url));
+                if star_clicked {
+                    actions.push(UiAction::ToggleFavoriteGif(attachment_fav(a)));
+                } else if resp.clicked() {
                     actions.push(UiAction::View(attachment_view(a)));
                 }
             }
