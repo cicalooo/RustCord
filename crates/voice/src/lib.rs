@@ -723,6 +723,12 @@ impl ScreenSource {
     }
 }
 
+/// Clear any cached Linux ScreenCast portal restore token so the next share opens the picker.
+pub fn clear_screen_restore_token() {
+    #[cfg(target_os = "linux")]
+    screen::linux::clear_restore_token();
+}
+
 /// Monitors first, then windows (blocking, a few ms; call it off the UI thread). On Linux,
 /// the desktop's own picker (and on a native X11 session also its monitors). Windows and
 /// Linux only; elsewhere this returns an error.

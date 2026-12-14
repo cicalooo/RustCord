@@ -11,6 +11,7 @@
 use std::{
     collections::HashMap,
     future::Future,
+    sync::Mutex,
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
@@ -37,6 +38,37 @@ const PICKER_TIMEOUT: Duration = Duration::from_secs(180);
 const RESPONSE_BYTES: usize = 64 * 1024;
 
 type Properties = HashMap<String, OwnedValue>;
+
+static RESTORE_TOKEN: Mutex<Option<String>> = Mutex::new(None);
+
+pub(super) fn clear_restore_token() {
+    *RESTORE_TOKEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+}
+
+fn current_restore_token() -> Option<String> {
+    RESTORE_TOKEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+fn save_restore_token(token: Option<String>) {
+    if let Some(token) = token.filter(|t| !t.is_empty()) {
+        *RESTORE_TOKEN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(token);
+    }
+}
+
+fn restore_token_from(props: &Properties) -> Option<String> {
+    props
+        .get("restore_token")
+        .and_then(|v| <&str>::try_from(v).ok())
+        .filter(|s| !s.is_empty() && s.len() <= 256)
+        .map(str::to_string)
+}
 
 pub(super) struct Portal {
     connection: Connection,
@@ -103,6 +135,13 @@ impl Portal {
         )
         .await?
         .unwrap_or(1);
+        let version: u32 = wait(
+            initial_proxy.get_property("version"),
+            stop,
+            CALL_TIMEOUT,
+        )
+        .await?
+        .unwrap_or(1);
 
         // Pin the service's unique owner: a well-known sender match alone cannot authenticate
         // an unsolicited unicast signal in zbus. Reading the property above activates the portal.
@@ -160,13 +199,18 @@ impl Portal {
         if modes & cursor_mode == 0 {
             return Err("The desktop's screen-sharing portal can't show the pointer as asked");
         }
-        let options = HashMap::from([
+        let persist_mode = if version >= 4 { 1u32 } else { 0u32 };
+        let cached_token = (version >= 4).then(current_restore_token).flatten();
+        let mut options = HashMap::from([
             ("handle_token", Value::from("rustcord_select")),
             ("types", Value::from(types & 3)),
             ("multiple", Value::from(false)),
             ("cursor_mode", Value::from(cursor_mode)),
-            ("persist_mode", Value::from(0u32)),
+            ("persist_mode", Value::from(persist_mode)),
         ]);
+        if let Some(token) = &cached_token {
+            options.insert("restore_token", Value::from(token.as_str()));
+        }
         request(
             connection,
             &owner,
@@ -186,6 +230,9 @@ impl Portal {
             portal.call_method("Start", &(&session, "", &options)),
         )
         .await?;
+        if version >= 4 {
+            save_restore_token(restore_token_from(&response));
+        }
         let streams: Vec<(u32, Properties)> = response
             .remove("streams")
             .ok_or(INVALID)?
@@ -409,5 +456,19 @@ mod tests {
         assert_eq!(stream_size(&size(0, 1440)), None);
         assert_eq!(stream_size(&size(-1, 1440)), None);
         assert_eq!(stream_size(&OwnedValue::from(7u32)), None);
+    }
+
+    #[test]
+    fn restore_token_round_trips_and_clears() {
+        clear_restore_token();
+        assert_eq!(current_restore_token(), None);
+        let props = HashMap::from([(
+            "restore_token".to_string(),
+            OwnedValue::try_from(Value::from("tok-123")).unwrap(),
+        )]);
+        save_restore_token(restore_token_from(&props));
+        assert_eq!(current_restore_token().as_deref(), Some("tok-123"));
+        clear_restore_token();
+        assert_eq!(current_restore_token(), None);
     }
 }

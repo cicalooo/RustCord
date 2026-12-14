@@ -448,6 +448,9 @@ impl RustCord {
         let (ctx, stop) = (self.ctx.clone(), cancel.clone());
         // The picker waits for you: off the UI thread.
         let picker = std::thread::Builder::new().name("rustcord-share-pick".into()).spawn(move || {
+            if live {
+                voice::clear_screen_restore_token();
+            }
             let _ = tx.send(source.pick(stop));
             ctx.request_repaint();
         });

@@ -228,14 +228,25 @@ fn gpu() -> Gpu {
     }
 }
 
+pub(crate) fn clear_restore_token() {
+    portal::clear_restore_token();
+}
+
 /// Desktops whose screen frames can't go to the encoder as GPU buffers, so the copy-based
 /// mode goes first: xdg-desktop-portal-cosmic offers only DMA-BUF and stops a stream whose
-/// first attempt cannot negotiate it, and KDE Plasma on NVIDIA fails to negotiate DMA-BUF into
-/// GStreamer's OpenGL (PipeWire: "No space left on device" or "Invalid argument"), costing a
-/// quarter of a second on every share before the copy took over anyway.
-fn copy_first(gpu: Gpu, desktop: &str) -> bool {
+/// first attempt cannot negotiate it, and Wayland/KDE on NVIDIA fails to negotiate DMA-BUF into
+/// GStreamer's OpenGL (PipeWire: "No space left on device" or "Invalid argument"), costing up to
+/// 15 s before the copy takes over anyway.
+fn copy_first(gpu: Gpu, desktop: &str, wayland: bool) -> bool {
     let is = |name: &str| desktop.split(':').any(|v| v.eq_ignore_ascii_case(name));
-    is("COSMIC") || (gpu == Gpu::Nvidia && is("KDE"))
+    is("COSMIC") || (gpu == Gpu::Nvidia && (wayland || is("KDE")))
+}
+
+fn encoder_modes(gpu: Gpu, desktop: &str, wayland: bool, hw_accel: bool) -> Vec<Mode> {
+    if !hw_accel {
+        return vec![Mode::Software];
+    }
+    Mode::order(gpu, copy_first(gpu, desktop, wayland)).to_vec()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -677,7 +688,12 @@ async fn capture_target(
     let mut measured = false;
     let gpu = gpu();
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-    let modes = Mode::order(gpu, copy_first(gpu, &desktop));
+    let modes = encoder_modes(
+        gpu,
+        &desktop,
+        !x11_session(),
+        crate::settings::video_hardware_acceleration(),
+    );
     let mut mode_index = 0;
     while let Some(&mode) = modes.get(mode_index) {
         mode_index += 1;
@@ -1001,15 +1017,20 @@ mod tests {
 
     #[test]
     fn copy_based_encoding_goes_first_where_gpu_buffers_fail() {
-        assert!(copy_first(Gpu::Va, "COSMIC"));
-        assert!(copy_first(Gpu::Nvidia, "KDE"));
-        assert!(copy_first(Gpu::Nvidia, "kde:plasma"));
-        assert!(!copy_first(Gpu::Va, "KDE"));
-        assert!(!copy_first(Gpu::Nvidia, "ubuntu:GNOME"));
-        assert!(!copy_first(Gpu::Other, ""));
+        assert!(copy_first(Gpu::Va, "COSMIC", true));
+        assert!(copy_first(Gpu::Nvidia, "KDE", false));
+        assert!(copy_first(Gpu::Nvidia, "kde:plasma", true));
+        assert!(copy_first(Gpu::Nvidia, "ubuntu:GNOME", true));
+        assert!(!copy_first(Gpu::Nvidia, "ubuntu:GNOME", false));
+        assert!(!copy_first(Gpu::Va, "KDE", true));
+        assert!(!copy_first(Gpu::Other, "", true));
         assert_eq!(
-            Mode::order(Gpu::Nvidia, copy_first(Gpu::Nvidia, "KDE"))[0],
+            Mode::order(Gpu::Nvidia, copy_first(Gpu::Nvidia, "KDE", true))[0],
             Mode::NvidiaCopy
+        );
+        assert_eq!(
+            encoder_modes(Gpu::Nvidia, "GNOME", true, false),
+            vec![Mode::Software]
         );
     }
 

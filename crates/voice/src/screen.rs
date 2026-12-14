@@ -49,7 +49,7 @@ mod gstreamer;
 mod hardware;
 #[cfg(target_os = "linux")]
 #[path = "screen/linux.rs"]
-mod linux;
+pub(crate) mod linux;
 #[cfg(target_os = "linux")]
 #[path = "screen/portal_linux.rs"]
 mod portal;

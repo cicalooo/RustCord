@@ -47,6 +47,7 @@ pub(super) enum Mode {
     Software,
 }
 impl Mode {
+    #[cfg(test)]
     pub(super) const ALL: [Self; 6] = [
         Self::Va,
         Self::VaCopy,
@@ -56,13 +57,30 @@ impl Mode {
         Self::Software,
     ];
     /// Attempt order for the installed GPU. When `copy_first` is set (COSMIC, whose portal
-    /// stops a stream that fails to negotiate, and KDE on NVIDIA: see `linux::copy_first`),
-    /// the vendor's copy-based mode goes first:
-    /// importing the portal's DMA-BUF straight into vapostproc or EGL fails on portals that
-    /// only offer tiled/compressed formats, while a CPU copy into the same encoder works.
+    /// stops a stream that fails to negotiate, and Wayland/KDE on NVIDIA), the vendor's
+    /// copy-based mode goes first: importing the portal's DMA-BUF straight into vapostproc
+    /// or EGL fails on portals that only offer tiled/compressed formats or proprietary drivers,
+    /// while a CPU copy into the same encoder works.
     pub(super) fn order(gpu: Gpu, copy_first: bool) -> [Self; 6] {
         if !copy_first {
-            return Self::ALL;
+            return match gpu {
+                Gpu::Nvidia => [
+                    Self::Nvidia,
+                    Self::NvidiaCopy,
+                    Self::Va,
+                    Self::VaCopy,
+                    Self::VaLegacy,
+                    Self::Software,
+                ],
+                Gpu::Va | Gpu::Other => [
+                    Self::Va,
+                    Self::VaCopy,
+                    Self::VaLegacy,
+                    Self::Nvidia,
+                    Self::NvidiaCopy,
+                    Self::Software,
+                ],
+            };
         }
         match gpu {
             // The compositor usually renders on the integrated GPU, so VA-API goes first even
@@ -755,6 +773,8 @@ mod tests {
         assert_eq!(Mode::order(Gpu::Nvidia, true)[0], Mode::NvidiaCopy);
         assert_eq!(Mode::order(Gpu::Other, true)[0], Mode::VaCopy);
         assert_eq!(Mode::order(Gpu::Va, false)[0], Mode::Va);
+        assert_eq!(Mode::order(Gpu::Nvidia, false)[0], Mode::Nvidia);
+        assert_eq!(Mode::order(Gpu::Other, false)[0], Mode::Va);
         for copy_first in [true, false] {
             for gpu in [Gpu::Va, Gpu::Nvidia, Gpu::Other] {
                 let order = Mode::order(gpu, copy_first);
